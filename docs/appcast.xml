@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
         <item>
+          <title>Version 0.2.309</title>
+          <pubDate>Sun, 29 Nov 2026 15:13:29 +0000</pubDate>
+          <sparkle:version>0.2.309</sparkle:version>
+          <sparkle:shortVersionString>0.2.309</sparkle:shortVersionString>
+          <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+          <description><![CDATA[- **A site that has not answered for a model is no longer offered for it.** Routing and admission now require a live, complete per-model reading. A missing, stale or incomplete `model_supply`, or Macs that do not hold the model, keep the job off that site; it moves elsewhere or waits with a sentence that says which. "We cannot tell" and "this site cannot run it" still read differently.
+- **A Mac with no live reading no longer counts as capacity.** `_eligible_macs` requires the site to list the machine and its heartbeat to be inside the 15-minute window, so a Mac that has gone quiet stops inflating the offered figure.]]></description>
+          <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.309/053cbff23fd2-Gateway.Studio.KH-0.2.309.dmg" length="65062864" type="application/octet-stream" sparkle:edSignature="VdFLzwJLmmSZURhR9UlQ1FOrnLipXenV07nV4QR0JIFdSYZLMFlG5V6zvtx1Wpp4NwbN4614YvLiyl3BUnxPDg==" />
+        </item>
+        <item>
           <title>Version 0.2.308</title>
           <pubDate>Wed, 25 Nov 2026 08:21:35 +0000</pubDate>
           <sparkle:version>0.2.308</sparkle:version>
@@ -20,34 +30,34 @@
 - **Hidden background launches stay windowless across relaunch.** The menu-bar app now honours `GATEWAY_BACKGROUND=1` alongside `--background` so background and self-update verification launches stay windowless and Dock-less.]]></description>
           <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.308/Gateway.Studio.KH-0.2.308.dmg" length="66495991" type="application/octet-stream" sparkle:edSignature="ETLEegBEsnL+kEUflIkZc9Z97ybhjtdkaaWE2/04AVT+TcFKGT9fqsQ5TihFIdATEJs3duOhEr78MxTMoFa5AA==" />
         </item>
-    <item>
-      <title>Version 0.2.307</title>
-      <pubDate>Tue, 24 Nov 2026 10:33:18 +0000</pubDate>
-      <sparkle:version>0.2.307</sparkle:version>
-      <sparkle:shortVersionString>0.2.307</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[- **Every place a job was passed over now says why, where the job waits.** The Jobs view lists each site the Gateway tried and the reason it declined — busy, no such model, drained — instead of only naming the machine that failed.
+        <item>
+          <title>Version 0.2.307</title>
+          <pubDate>Tue, 24 Nov 2026 10:33:18 +0000</pubDate>
+          <sparkle:version>0.2.307</sparkle:version>
+          <sparkle:shortVersionString>0.2.307</sparkle:shortVersionString>
+          <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+          <description><![CDATA[- **Every place a job was passed over now says why, where the job waits.** The Jobs view lists each site the Gateway tried and the reason it declined — busy, no such model, drained — instead of only naming the machine that failed.
 - **The first look at a sleeping Mac is no longer mistaken for an outage.** After a quiet spell a site gets the full 20-second window instead of ten, so a Mac that was asleep stops reading as unreachable and the fleet count stops collapsing to whichever sites happened to be awake.]]></description>
-      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.307/Gateway.Studio.KH-0.2.307.dmg" length="67459308" type="application/octet-stream" sparkle:edSignature="7LkXl2aTnsJZLiHMxQEE6QFqtf2lc3WcEVY0/PKSwW7S/n1teeq1maC/fkhq5GE+c6sguXFfiVEh7OFvpXXNDg==" />
-    </item>
-      <item>
-      <title>Version 0.2.306</title>
-      <pubDate>Mon, 23 Nov 2026 15:48:51 +0000</pubDate>
-      <sparkle:version>0.2.306</sparkle:version>
-      <sparkle:shortVersionString>0.2.306</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[- **Updates can hold your work again, and stop borrowing the shared token file.** Gateway now keeps its own hold token in its own folder, copying the shared one across once the first time it starts; the old shared file is never read again. When the token cannot be read, the app says so on screen in plain words instead of quietly refusing every update.]]></description>
-      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.306/b78e590ff156-Gateway.Studio.KH-0.2.306-7415b104-202611231536.dmg" length="65514493" type="application/octet-stream" sparkle:edSignature="mhnBt6x3Q5SKd11fWLowUUWX6sW1mlGvUR+rLyrB1ptmcmm+5v0rPObomFzo7HSp1fwk0NuzEfvjkK+CRqXsDw==" />
-    </item>
-    <item>
-      <title>Version 0.2.305</title>
-      <pubDate>Mon, 23 Nov 2026 13:06:57 +0000</pubDate>
-      <sparkle:version>0.2.305</sparkle:version>
-      <sparkle:shortVersionString>0.2.305</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[- **Gateway can now update itself, and it holds your work first.** The app checks a signed feed in the background and installs a new version without a window, a prompt or a click. Before it fetches anything it puts its own work on hold through the same maintenance hold an install already uses, so no running job is cut off; if the hold cannot be taken, the update is refused instead of forced. Work resumes by itself when the check finishes.
+          <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.307/Gateway.Studio.KH-0.2.307.dmg" length="67459308" type="application/octet-stream" sparkle:edSignature="7LkXl2aTnsJZLiHMxQEE6QFqtf2lc3WcEVY0/PKSwW7S/n1teeq1maC/fkhq5GE+c6sguXFfiVEh7OFvpXXNDg==" />
+        </item>
+        <item>
+          <title>Version 0.2.306</title>
+          <pubDate>Mon, 23 Nov 2026 15:48:51 +0000</pubDate>
+          <sparkle:version>0.2.306</sparkle:version>
+          <sparkle:shortVersionString>0.2.306</sparkle:shortVersionString>
+          <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+          <description><![CDATA[- **Updates can hold your work again, and stop borrowing the shared token file.** Gateway now keeps its own hold token in its own folder, copying the shared one across once the first time it starts; the old shared file is never read again. When the token cannot be read, the app says so on screen in plain words instead of quietly refusing every update.]]></description>
+          <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.306/b78e590ff156-Gateway.Studio.KH-0.2.306-7415b104-202611231536.dmg" length="65514493" type="application/octet-stream" sparkle:edSignature="mhnBt6x3Q5SKd11fWLowUUWX6sW1mlGvUR+rLyrB1ptmcmm+5v0rPObomFzo7HSp1fwk0NuzEfvjkK+CRqXsDw==" />
+        </item>
+        <item>
+          <title>Version 0.2.305</title>
+          <pubDate>Mon, 23 Nov 2026 13:06:57 +0000</pubDate>
+          <sparkle:version>0.2.305</sparkle:version>
+          <sparkle:shortVersionString>0.2.305</sparkle:shortVersionString>
+          <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+          <description><![CDATA[- **Gateway can now update itself, and it holds your work first.** The app checks a signed feed in the background and installs a new version without a window, a prompt or a click. Before it fetches anything it puts its own work on hold through the same maintenance hold an install already uses, so no running job is cut off; if the hold cannot be taken, the update is refused instead of forced. Work resumes by itself when the check finishes.
 - **Gateway now requires macOS 12 or later.** The updater's library is built for it.]]></description>
-      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.305/ecd95740fb7d-Gateway.Studio.KH-0.2.305.dmg" length="68502240" type="application/octet-stream" sparkle:edSignature="ahSu+2hPP5bMgTzBtXB646O+R39e1gdKMLmTSYwwi/hu1w/tKg0Watk+bNIyX0TOr0k7C8H/GODTzUkb1bqwCw==" />
-    </item>
-  </channel>
+          <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.305/ecd95740fb7d-Gateway.Studio.KH-0.2.305.dmg" length="68502240" type="application/octet-stream" sparkle:edSignature="ahSu+2hPP5bMgTzBtXB646O+R39e1gdKMLmTSYwwi/hu1w/tKg0Watk+bNIyX0TOr0k7C8H/GODTzUkb1bqwCw==" />
+        </item>
+    </channel>
 </rss>
