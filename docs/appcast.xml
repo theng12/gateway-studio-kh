@@ -10,6 +10,16 @@
     <link>https://theng12.github.io/gateway-studio-kh/appcast.xml</link>
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
+          <item>
+            <title>Version 0.2.310</title>
+            <pubDate>Tue, 01 Dec 2026 17:24:33 +0000</pubDate>
+            <sparkle:version>0.2.310</sparkle:version>
+            <sparkle:shortVersionString>0.2.310</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[- **The Gateway can now be the one place a fleet job is claimed from, with one job per lease.** Off by default: turn it on with `fleet-claims.local.json` `{"enabled": true}` and fleet work waits for a controller's claim instead of being pushed. A controller claims on behalf of its fleet and dispatches to its own Macs exactly as before; its nodes claim directly only after the controller's lease has lapsed. A claim prefers the model already resident on the claimant. A lease carries an owner, an expiry and a fencing token; a late answer from a lapsed lease is refused, never adopted. The next four lines of this file's history say what else shipped — the removed-Macs list below is the other change in this version.
+      - **The Fleet page keeps every removal but draws only the newest fifty.** A fleet with hundreds of retired Macs no longer renders an unbounded list: the backend caps the published `removed` list at 50, newest first, keeps every tombstone in storage, and publishes `removed_older` so the page can say how many older ones it is holding back.]]></description>
+            <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.310/1d12a9d30045-Gateway.Studio.KH-0.2.310-eced95ee-202612011720.dmg" length="68481088" type="application/octet-stream" sparkle:edSignature="dUaAPAbOps1K6lrX7F9nAGUIxplN5XXhiYUujSick8tNNjgmMBn24cXZcbQWjCXkC7F4vxsg/jiv8EoR+d7UBw==" />
+          </item>
         <item>
           <title>Version 0.2.309</title>
           <pubDate>Sun, 29 Nov 2026 15:13:29 +0000</pubDate>
@@ -48,16 +58,6 @@
           <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
           <description><![CDATA[- **Updates can hold your work again, and stop borrowing the shared token file.** Gateway now keeps its own hold token in its own folder, copying the shared one across once the first time it starts; the old shared file is never read again. When the token cannot be read, the app says so on screen in plain words instead of quietly refusing every update.]]></description>
           <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.306/b78e590ff156-Gateway.Studio.KH-0.2.306-7415b104-202611231536.dmg" length="65514493" type="application/octet-stream" sparkle:edSignature="mhnBt6x3Q5SKd11fWLowUUWX6sW1mlGvUR+rLyrB1ptmcmm+5v0rPObomFzo7HSp1fwk0NuzEfvjkK+CRqXsDw==" />
-        </item>
-        <item>
-          <title>Version 0.2.305</title>
-          <pubDate>Mon, 23 Nov 2026 13:06:57 +0000</pubDate>
-          <sparkle:version>0.2.305</sparkle:version>
-          <sparkle:shortVersionString>0.2.305</sparkle:shortVersionString>
-          <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-          <description><![CDATA[- **Gateway can now update itself, and it holds your work first.** The app checks a signed feed in the background and installs a new version without a window, a prompt or a click. Before it fetches anything it puts its own work on hold through the same maintenance hold an install already uses, so no running job is cut off; if the hold cannot be taken, the update is refused instead of forced. Work resumes by itself when the check finishes.
-- **Gateway now requires macOS 12 or later.** The updater's library is built for it.]]></description>
-          <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.305/ecd95740fb7d-Gateway.Studio.KH-0.2.305.dmg" length="68502240" type="application/octet-stream" sparkle:edSignature="ahSu+2hPP5bMgTzBtXB646O+R39e1gdKMLmTSYwwi/hu1w/tKg0Watk+bNIyX0TOr0k7C8H/GODTzUkb1bqwCw==" />
         </item>
     </channel>
 </rss>
