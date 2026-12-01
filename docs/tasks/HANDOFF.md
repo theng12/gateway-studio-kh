@@ -13,6 +13,17 @@ A macOS menubar app (`/Applications/gateway-kh.app`, bundle id `kh.gateway.menub
 
 ## Versions
 
+- **0.2.312** — 2026-12-02. **Fleet claim pool, off by default**, the version the feed serves.
+  Node access is a **per-node token** (`gcn_`, returned once, digest-only, revocable on its own,
+  minted by the node's controller through `POST /v1/fleet/nodes`), never the Fleet credential and
+  never the admin key; 0.2.310 and 0.2.311 were built and left on GitHub, never published to the
+  feed (see the receipt for why). `gateway/claim_pool.py` serves
+  `/v1/fleet/claim|beat|release|answer|nodes|pool`; one live lease per job, expiry returns the job
+  with no attempt spent, a lapsed lease's answer is refused, and node claims wait while their
+  controller is live. Switch: `data/fleet-claims.local.json` `{"enabled": true, "lease_seconds": 120}`.
+  Contract for the Hub half: `claim-pool-contract-20261201.md`. Also in this release: the Fleet
+  page's removed-Macs list is capped at 50 (newest first, `removed_older` beside it, every
+  tombstone kept).
 - **0.2.310** — 2026-12-02. **Fleet claim pool, off by default.** `gateway/claim_pool.py` serves
   `/v1/fleet/claim|beat|release|answer|pool`; a controller presents the Fleet credential the Gateway
   already stores for it, a node presents a short-lived HMAC grant its controller mints (the fleet

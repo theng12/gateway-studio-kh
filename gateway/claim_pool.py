@@ -25,20 +25,19 @@ process restart forgets it, which is exactly what "the controller is down" means
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse
 
 from .config import DATA_DIR
@@ -265,6 +264,7 @@ class Pool:
         return {
             "enabled": enabled(),
             "lease_seconds": lease_seconds(),
+            "nodes": node_tokens(),
             "leases": [
                 {
                     "claim_id": row["claim_id"],
@@ -307,7 +307,7 @@ class Pool:
 
     def _grant_locked(self, job_id: str, kind: str, controller_id: str, node_id: str | None,
                       span: float, now: float) -> dict[str, Any] | None:
-        claim_id = "c_" + base64.urlsafe_b64encode(os.urandom(9)).decode().rstrip("=")
+        claim_id = "c_" + secrets.token_urlsafe(9)
         owner = controller_id if kind == "controller" else f"{controller_id}/{node_id}"
         fencing_row = self._conn.execute(
             "SELECT COALESCE(MAX(fencing), 0) + 1 AS next FROM leases").fetchone()
@@ -379,17 +379,13 @@ def reset_pool_for_tests() -> None:
     reset_for_tests()
 
 
-_GRANT_PREFIX = "fg1."
-_GRANT_PATTERN = re.compile(r"^fg1\.([A-Za-z0-9_-]+)\.([0-9a-f]{64})$")
-
-
 def _bearer(authorization: str | None) -> str:
     value = (authorization or "").strip()
     return value[7:].strip() if value.lower().startswith("bearer ") else ""
 
 
 def _controllers() -> dict[str, str]:
-    """`controller_id -> stored fleet token`, the one credential a claim may present."""
+    """`controller_id -> stored fleet token`, the credential a controller claims with."""
     from . import fleet
 
     out: dict[str, str] = {}
@@ -401,30 +397,109 @@ def _controllers() -> dict[str, str]:
     return out
 
 
-def _grant_payload(bearer: str) -> dict[str, Any] | None:
-    """A node's grant decoded and verified against its controller's stored token."""
-    match = _GRANT_PATTERN.match(bearer)
-    if match is None:
+#: One token per node, stored only as its sha256 digest and revocable on its own — the same
+#: shape the browser workers use (`extension_workers`). The node's *controller* mints it through
+#: this Gateway with its Fleet credential, so the controller still vouches for the Mac, and the
+#: operator can revoke one Mac without touching the rest of the fleet.
+NODE_TOKEN_PREFIX = "gcn_"
+NODES_PATH = Path(os.environ.get("GATEWAY_FLEET_NODES") or (DATA_DIR / "fleet-nodes.json"))
+_NODES_LOCK = threading.Lock()
+#: How stale `last_used_at` may be before another write. A claim is infrequent, but a beat every
+#: couple of minutes should not rewrite the file each time.
+_NODE_TOUCH_SECONDS = 300.0
+
+
+def _node_rows() -> dict[str, dict]:
+    from . import admin_session
+
+    raw = admin_session._read(NODES_PATH).get("nodes")
+    return raw if isinstance(raw, dict) else {}
+
+
+def mint_node_token(controller_id: str, node_id: str) -> dict[str, Any]:
+    """A node's own claim token, **returned once** and stored only as its digest.
+
+    Minting again for the same node revokes the earlier token, so one node has one key.
+    """
+    from . import admin_session
+
+    controller_id = str(controller_id or "").strip()
+    node_id = str(node_id or "").strip()
+    if not controller_id:
+        raise PoolRefused(401, "BAD_CREDENTIAL", "a controller is required")
+    if not node_id or len(node_id) > 120:
+        raise PoolRefused(422, "NODE_ID_INVALID", "node_id must be 1 to 120 characters")
+    token = NODE_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    now = time.time()
+    with _NODES_LOCK:
+        rows = _node_rows()
+        for row in rows.values():
+            if (row.get("controller_id") == controller_id and row.get("node_id") == node_id
+                    and not row.get("revoked_at")):
+                row["revoked_at"] = now
+        rows[admin_session._digest(token)] = {
+            "controller_id": controller_id, "node_id": node_id,
+            "created_at": now, "revoked_at": None, "last_used_at": None,
+        }
+        admin_session._write(NODES_PATH, {"nodes": rows})
+    return {"controller_id": controller_id, "node_id": node_id, "node_token": token}
+
+
+def revoke_node_token(controller_id: str, node_id: str | None = None) -> int:
+    """Revoke one node's token (or every live token of the controller when `node_id` is None)."""
+    from . import admin_session
+
+    count = 0
+    with _NODES_LOCK:
+        rows = _node_rows()
+        for row in rows.values():
+            if row.get("revoked_at") or row.get("controller_id") != controller_id:
+                continue
+            if node_id is not None and row.get("node_id") != node_id:
+                continue
+            row["revoked_at"] = time.time()
+            count += 1
+        if count:
+            admin_session._write(NODES_PATH, {"nodes": rows})
+    return count
+
+
+def node_tokens(controller_id: str | None = None) -> list[dict[str, Any]]:
+    """Every node token, never the token itself; filtered to one controller when asked."""
+    return [
+        {"token_id": digest, "controller_id": row.get("controller_id"),
+         "node_id": row.get("node_id"), "created_at": row.get("created_at"),
+         "last_used_at": row.get("last_used_at"), "revoked_at": row.get("revoked_at")}
+        for digest, row in _node_rows().items()
+        if controller_id is None or row.get("controller_id") == controller_id
+    ]
+
+
+def node_for(token: str) -> dict[str, Any] | None:
+    """The live node token this bearer is, or `None`. Read per call, so a revoke is immediate."""
+    from . import admin_session
+
+    token = str(token or "").strip()
+    if not token.startswith(NODE_TOKEN_PREFIX):
         return None
-    encoded, signature = match.groups()
-    try:
-        padded = encoded + "=" * (-len(encoded) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(payload, dict) or payload.get("v") != 1:
-        return None
-    controller_id = str(payload.get("controller_id") or "")
-    token = _controllers().get(controller_id)
-    if not token:
-        return None
-    expected = hmac.new(token.encode(), (_GRANT_PREFIX + encoded).encode(),
-                        hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, signature):
-        return None
-    if float(payload.get("expires_at") or 0) <= time.time():
-        return None
-    return payload
+    row = _node_rows().get(admin_session._digest(token))
+    return dict(row) if row and not row.get("revoked_at") else None
+
+
+def _touch_node(token: str) -> None:
+    from . import admin_session
+
+    with _NODES_LOCK:
+        rows = _node_rows()
+        digest = admin_session._digest(str(token or "").strip())
+        row = rows.get(digest)
+        if row is None or row.get("revoked_at"):
+            return
+        now = time.time()
+        if now - float(row.get("last_used_at") or 0) < _NODE_TOUCH_SECONDS:
+            return
+        row["last_used_at"] = now
+        admin_session._write(NODES_PATH, {"nodes": rows})
 
 
 def _claimant(authorization: str | None) -> dict[str, Any]:
@@ -432,17 +507,15 @@ def _claimant(authorization: str | None) -> dict[str, Any]:
     bearer = _bearer(authorization)
     if not bearer:
         raise PoolRefused(401, "BAD_CREDENTIAL", "a fleet credential is required")
-    if bearer.startswith(_GRANT_PREFIX):
-        payload = _grant_payload(bearer)
-        if payload is None:
-            raise PoolRefused(401, "BAD_GRANT",
-                              "this node grant is not valid for any controller, or has expired")
-        node_id = str(payload.get("node_id") or "").strip()
-        if not node_id:
-            raise PoolRefused(401, "BAD_GRANT", "a node grant must name the node it is for")
-        return {"kind": "node", "controller_id": str(payload["controller_id"]),
-                "node_id": node_id,
-                "owner": f"{payload['controller_id']}/{node_id}"}
+    if bearer.startswith(NODE_TOKEN_PREFIX):
+        row = node_for(bearer)
+        if row is None:
+            raise PoolRefused(401, "NODE_TOKEN_REFUSED",
+                              "this node token is not recognised or has been revoked")
+        _touch_node(bearer)
+        return {"kind": "node", "controller_id": str(row["controller_id"]),
+                "node_id": str(row["node_id"]),
+                "owner": f"{row['controller_id']}/{row['node_id']}"}
     for controller_id, token in _controllers().items():
         if hmac.compare_digest(token, bearer):
             return {"kind": "controller", "controller_id": controller_id,
@@ -513,7 +586,7 @@ def claim(payload: dict[str, Any], authorization: str | None = Header(default=No
                               "the credential and the stated claimant kind disagree")
         if claimant["kind"] == "node" and str(stated.get("node_id") or "") not in (
                 "", claimant["node_id"]):
-            raise PoolRefused(403, "CLAIMANT_MISMATCH", "the grant is for another node")
+            raise PoolRefused(403, "CLAIMANT_MISMATCH", "this token is for another node")
         now = time.time()
         span = payload.get("lease_seconds")
         try:
@@ -603,6 +676,66 @@ def answer(payload: dict[str, Any], authorization: str | None = Header(default=N
                    detail=str(error.get("detail") or "the claiming node reported a failure"),
                    retryable=bool(error.get("retryable")))
     return {"settled": True, "state": verdict["state"], "job_id": job_id}
+
+
+@router.post("/v1/fleet/nodes")
+def mint_node(payload: dict[str, Any], authorization: str | None = Header(default=None)) -> Any:
+    """A controller mints one node's claim token. The token is returned once, never shown again."""
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        if claimant["kind"] != "controller":
+            raise PoolRefused(403, "CONTROLLER_ONLY",
+                              "a node token may claim and answer; only a controller pairs nodes")
+        return mint_node_token(claimant["controller_id"], str(payload.get("node_id") or ""))
+    except PoolRefused as exc:
+        return _refusal(exc)
+
+
+@router.get("/v1/fleet/nodes")
+def list_nodes(request: Request, authorization: str | None = Header(default=None)) -> Any:
+    """A controller lists its own nodes' tokens; an operator lists every controller's."""
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        if claimant["kind"] != "controller":
+            raise PoolRefused(403, "CONTROLLER_ONLY", "a node token may not list node tokens")
+        return {"nodes": node_tokens(claimant["controller_id"])}
+    except PoolRefused as exc:
+        if exc.code != "BAD_CREDENTIAL":
+            return _refusal(exc)
+        from .admin import require_admin
+
+        require_admin(request, authorization)
+        return {"nodes": node_tokens()}
+
+
+@router.delete("/v1/fleet/nodes/{node_id}")
+def revoke_node(node_id: str, request: Request, controller_id: str | None = Query(default=None),
+                authorization: str | None = Header(default=None)) -> Any:
+    """Revoke one node's token. A controller may revoke its own; an operator must name the owner."""
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        if claimant["kind"] != "controller":
+            raise PoolRefused(403, "CONTROLLER_ONLY", "a node token may not revoke tokens")
+        return {"revoked": revoke_node_token(claimant["controller_id"], node_id)}
+    except PoolRefused as exc:
+        if exc.code != "BAD_CREDENTIAL":
+            return _refusal(exc)
+        from .admin import require_admin
+
+        require_admin(request, authorization)
+        if not controller_id:
+            return JSONResponse(status_code=422, content={
+                "code": "CONTROLLER_REQUIRED",
+                "detail": "an operator revoke must name controller_id: a node id alone can"
+                          " exist on more than one controller",
+            })
+        return {"revoked": revoke_node_token(controller_id, node_id)}
 
 
 @router.get("/v1/fleet/pool")

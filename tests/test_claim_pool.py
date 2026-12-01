@@ -13,9 +13,6 @@ the store's own `mark_running`/`unclaim` pair — a fake store would test nothin
 from __future__ import annotations
 
 import atexit
-import base64
-import hashlib
-import hmac
 import json
 import os
 import sys
@@ -38,6 +35,7 @@ os.environ.update({
     "GATEWAY_MODEL_CACHE": str(_TMP / "data" / "models_cache.json"),
     "GATEWAY_ENV_FILE": str(_TMP / ".env"),
     "GATEWAY_CLAIM_POOL": str(_TMP / "fleet-claims.local.json"),
+    "GATEWAY_FLEET_NODES": str(_TMP / "fleet-nodes.json"),
     "STUDIOHUB_READY_FILE": str(_TMP / "no-hub.json"),
     "GATEWAY_NO_MIGRATE": "1",
 })
@@ -163,25 +161,32 @@ class ClaimPoolTests(unittest.TestCase):
         self.assertFalse(claim_pool.enabled())
         self.assertIs(claim_pool.leave_to_pool(jobs), jobs, "off leaves dispatch exactly as it was")
 
-    def test_a_node_proves_itself_with_a_grant_not_the_fleet_token(self) -> None:
-        controllers = {CONTROLLER: "fleet-token"}
-        payload = {"v": 1, "controller_id": CONTROLLER, "node_id": NODE["node_id"],
-                   "expires_at": 9_999_999_999.0}
-        encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
-        signed = "fg1." + encoded
-        grant = signed + "." + hmac.new(b"fleet-token", signed.encode(),
-                                        hashlib.sha256).hexdigest()
-        with patch.object(claim_pool, "_controllers", return_value=controllers):
-            who = claim_pool._claimant("Bearer " + grant)
-            self.assertEqual((who["kind"], who["owner"]), ("node", NODE["owner"]))
-            self.assertEqual(claim_pool._claimant("Bearer fleet-token")["kind"], "controller")
-            forged = signed + "." + ("0" * 64)
-            with self.assertRaises(PoolRefused) as refused:
-                claim_pool._claimant("Bearer " + forged)
-            self.assertEqual(refused.exception.code, "BAD_GRANT")
-            with self.assertRaises(PoolRefused):
-                claim_pool._claimant("Bearer not-a-token")
+    def test_a_node_proves_itself_with_its_own_token(self) -> None:
+        minted = claim_pool.mint_node_token(CONTROLLER, NODE["node_id"])
+        token = minted["node_token"]
+        self.assertTrue(token.startswith("gcn_"))
+        # Only the digest is kept: the token itself must never be readable on disk.
+        self.assertNotIn(token, claim_pool.NODES_PATH.read_text())
 
+        who = claim_pool._claimant("Bearer " + token)
+        self.assertEqual((who["kind"], who["owner"]), ("node", NODE["owner"]))
+
+        # Minting again rotates: the old token stops working in the same call.
+        rotated = claim_pool.mint_node_token(CONTROLLER, NODE["node_id"])
+        with self.assertRaises(PoolRefused) as refused:
+            claim_pool._claimant("Bearer " + token)
+        self.assertEqual(refused.exception.code, "NODE_TOKEN_REFUSED")
+        self.assertEqual(claim_pool._claimant("Bearer " + rotated["node_token"])["owner"],
+                         NODE["owner"])
+
+        # Revoking one node revokes exactly that node.
+        self.assertEqual(claim_pool.revoke_node_token(CONTROLLER, NODE["node_id"]), 1)
+        with self.assertRaises(PoolRefused):
+            claim_pool._claimant("Bearer " + rotated["node_token"])
+        self.assertEqual(claim_pool.revoke_node_token(CONTROLLER, NODE["node_id"]), 0)
+
+        with self.assertRaises(PoolRefused):
+            claim_pool._claimant("Bearer not-a-token")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
