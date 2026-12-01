@@ -34,3 +34,6 @@ graphify-out/
 dist/
 # Shared release-dist helper's per-project lock (project root, outside dist/).
 .release-dist.lock
+
+# This app's worktrees (one per task) are checkouts, never tracked.
+worktrees/
