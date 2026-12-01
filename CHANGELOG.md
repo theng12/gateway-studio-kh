@@ -10,6 +10,14 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.311 — 2026-12-02
+
+- **The Gateway can now be the one place a fleet job is claimed from, with one job per lease.** Off by default: turn it on with `fleet-claims.local.json` `{"enabled": true}` and fleet work waits for a controller's claim instead of being pushed. A controller claims on behalf of its fleet and dispatches to its own Macs exactly as before; its nodes claim directly only after the controller's lease has lapsed. A claim prefers the model already resident on the claimant. A lease carries an owner, an expiry and a fencing token; a late answer from a lapsed lease is refused, never adopted.
+- **An answered claim no longer puts its job back in the queue.** The lease ends when the fence accepts the answer, and the job stays with that answer until it is settled; returning it to the queue in between would have let the dispatcher send the same job a second time.
+- **The Fleet page keeps every removal but draws only the newest fifty.** A fleet with hundreds of retired Macs no longer renders an unbounded list: the backend caps the published `removed` list at 50, newest first, keeps every tombstone in storage, and publishes `removed_older` so the page can say how many older ones it is holding back.
+
+---
+
 ## 0.2.310 — 2026-12-02
 
 - **The Gateway can now be the one place a fleet job is claimed from, with one job per lease.** Off by default: turn it on with `fleet-claims.local.json` `{"enabled": true}` and fleet work waits for a controller's claim instead of being pushed. A controller claims on behalf of its fleet and dispatches to its own Macs exactly as before; its nodes claim directly only after the controller's lease has lapsed. A claim prefers the model already resident on the claimant. A lease carries an owner, an expiry and a fencing token; a late answer from a lapsed lease is refused, never adopted. The next four lines of this file's history say what else shipped — the removed-Macs list below is the other change in this version.

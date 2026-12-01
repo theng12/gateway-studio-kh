@@ -21,6 +21,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -148,6 +149,10 @@ class ClaimPoolTests(unittest.TestCase):
         settled = self.pool.answer(fresh["claim_id"], fresh["fencing"], owner=NODE["owner"],
                                    now=2000.0 + LEASE + 3.0)
         self.assertEqual(settled["job_id"], job["id"])
+        # An answered lease is settled by its answer, never handed back to the queue: a job
+        # that reappeared in `due()` here could be dispatched while the answer was settling.
+        self.assertEqual(self.store.get(job["id"])["state"], "running")
+        self.assertNotIn(job["id"], [row["id"] for row in self.store.due(time.time() + 3600)])
         with self.assertRaises(PoolRefused):
             self.pool.answer(fresh["claim_id"], fresh["fencing"], owner=NODE["owner"])
 

@@ -334,6 +334,11 @@ class Pool:
         with self._conn:
             self._conn.execute("UPDATE leases SET state = ? WHERE claim_id = ?",
                                (state, claim_id))
+        if state == "answered":
+            # **An answered lease must not hand its job back.** The caller settles it from the
+            # answer; returning it to `accepted` here would put it straight back in the push
+            # dispatcher's `due()` and it could run a second time before the settle lands.
+            return
         unclaim = getattr(self.store, "unclaim", None)
         if unclaim is not None and not unclaim(job_id):
             # The job was settled or already sent from under the lease (the supervisor's
