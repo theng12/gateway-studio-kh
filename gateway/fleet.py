@@ -4565,6 +4565,7 @@ def _empty_snapshot() -> dict:
         "running": running_flat(rows),
         "summary": _summarise(rows),
         "removed": [],
+        "removed_older": 0,
         "issues": [],
         "generated_at": 0.0,
     }
@@ -4595,7 +4596,7 @@ def _refresh() -> dict:
     # Force removal purges this Gateway's records, but the next fan-out rebuilds the row from the
     # controller's last report; the tombstone is what makes "removed" true on the next re-read.
     last_known = _carry_last_known_machines(rows, previous)
-    removed = _apply_removed(rows, machines, last_known)
+    removed, removed_older = _apply_removed(rows, machines, last_known)
     summary = _summarise(rows)
     summary["issues"] += len(lite_issues)
     # The carried rows are the same unmeasured Macs as the summary's roster count; take the
@@ -4608,6 +4609,8 @@ def _refresh() -> dict:
         # so once ("1 removed here, still registered on its site") and offers Undo; they are not
         # counted as machines and not counted as offline either.
         "removed": removed,
+        # How many removed Macs are older than the cap above. The tombstones are all still there.
+        "removed_older": removed_older,
         # **A slow site's Macs, kept apart from `machines` on purpose.** Routing, admission,
         # capacity and the reachability history read `machines`, and a row that was not measured
         # in this fan-out must never look like capacity. Only `admin.fleet_snapshot` adds these
@@ -4665,17 +4668,25 @@ def hub_machine_registered_at(machine: dict) -> float | None:
         return None
 
 
-def _apply_removed(rows: list[dict], machines: list[dict], last_known: list[dict]) -> list[dict]:
+#: How many removed Macs the Fleet page lists. **The display is capped, never the record**: every
+#: tombstone stays, because it is what keeps a removed Mac from re-joining until it is re-admitted.
+MAX_REMOVED_SHOWN = 50
+
+
+def _apply_removed(rows: list[dict], machines: list[dict],
+                   last_known: list[dict]) -> tuple[list[dict], int]:
     """Drop tombstoned machines from the payload, and clear one only on a **new registration**.
 
     A controller merely listing the node again — with a newer last-seen stamp — is not evidence the
     Mac is back; that is exactly the report that resurrected a removed Mac on 2026-11-18. The
     tombstone clears only when the machine states a registration time newer than the removal, or
     when the operator presses Undo (`retired_nodes.clear`).
+
+    Answers `(newest first, capped at MAX_REMOVED_SHOWN)` and how many older entries are not in it.
     """
     marks = retired_nodes.registry()
     if not marks:
-        return []
+        return [], 0
     registered: dict[tuple[str, str], float | None] = {}
     for machine in list(machines) + list(last_known or []):
         key = (str(machine.get("location_id") or ""), str(machine.get("machine") or ""))
@@ -4687,7 +4698,7 @@ def _apply_removed(rows: list[dict], machines: list[dict], last_known: list[dict
             retired_nodes.clear(*identity)
             marks.pop(key, None)
     if not marks:
-        return []
+        return [], 0
     removed_keys = {(str(m.get("controller_id") or ""), str(m.get("machine_id") or ""))
                     for m in marks.values()}
 
@@ -4703,7 +4714,8 @@ def _apply_removed(rows: list[dict], machines: list[dict], last_known: list[dict
         row["activity"] = activity
     machines[:] = [m for m in machines if not gone(m)]
     last_known[:] = [m for m in last_known if not gone(m)]
-    return retired_nodes.entries()
+    entries = sorted(marks.values(), key=lambda entry: entry.get("at") or 0, reverse=True)
+    return entries[:MAX_REMOVED_SHOWN], max(0, len(entries) - MAX_REMOVED_SHOWN)
 
 
 def removal_sentence(label: str, hub_result: dict | None) -> str:

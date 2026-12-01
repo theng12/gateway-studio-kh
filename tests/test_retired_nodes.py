@@ -42,7 +42,8 @@ class RetiredNodes(unittest.TestCase):
         ]
         rows = [{"id": "c1", "machines": list(machines),
                  "activity": {"machines": [{"machine": "m1"}, {"machine": "m2"}]}}]
-        removed = fleet._apply_removed(rows, machines, [])  # noqa: SLF001
+        removed, older = fleet._apply_removed(rows, machines, [])  # noqa: SLF001
+        self.assertEqual(older, 0)
         self.assertEqual([m["machine"] for m in machines], ["m2"], "the sold Mac is gone from capacity")
         self.assertEqual([m["machine"] for m in rows[0]["machines"]], ["m2"])
         self.assertEqual([m["machine"] for m in rows[0]["activity"]["machines"]], ["m2"])
@@ -55,7 +56,7 @@ class RetiredNodes(unittest.TestCase):
         retired.mark("c1", "m1", at=marked_at)
         machines = [{"location_id": "c1", "machine": "m1", "state": "working",
                      "node_registered_at": marked_at + 60, "node_last_seen_at": marked_at + 90}]
-        removed = fleet._apply_removed([], machines, [])  # noqa: SLF001
+        removed, _ = fleet._apply_removed([], machines, [])  # noqa: SLF001
         self.assertEqual(removed, [], "a genuine re-registration is not removed")
         self.assertEqual([m["machine"] for m in machines], ["m1"], "the row is shown again")
         self.assertEqual(retired.entries(), [], "and the tombstone is cleared")
@@ -79,6 +80,24 @@ class RetiredNodes(unittest.TestCase):
                      "node_registered_at": marked_at - 30}]
         fleet._apply_removed([], machines, [])  # noqa: SLF001
         self.assertEqual(machines, [], "an old registration never brings it back")
+
+    def test_a_hundred_removals_publish_fifty_and_all_stay_tombstoned(self) -> None:
+        # The Fleet page lists the newest MAX_REMOVED_SHOWN and says older ones are not shown; the
+        # tombstones themselves are never capped, or a Mac beyond the cap would quietly re-join.
+        now = time.time()
+        for index in range(100):
+            retired.mark("c1", f"m{index:03d}", at=now - 1000 + index)
+        machines = [{"location_id": "c1", "machine": f"m{index:03d}", "state": "online"}
+                    for index in range(100)]
+        shown, older = fleet._apply_removed([], machines, [])  # noqa: SLF001
+        self.assertEqual(len(shown), fleet.MAX_REMOVED_SHOWN)
+        self.assertEqual(older, 50)
+        self.assertEqual([entry["machine_id"] for entry in shown],
+                         [f"m{index:03d}" for index in range(99, 49, -1)], "newest first")
+        self.assertEqual(machines, [], "every tombstone still refuses, shown or not")
+        again = importlib.reload(retired)
+        self.assertEqual(len(again.entries()), 100,
+                         "the cap is on the published list, not on the tombstones")
 
     def test_the_sentence_says_which_happened(self) -> None:
         self.assertIn("and from its site's Studio Hub", fleet.removal_sentence("m1", {"ok": True}))
