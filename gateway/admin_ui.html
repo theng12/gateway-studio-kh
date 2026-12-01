@@ -10571,6 +10571,7 @@ function renderFleetCapacity(d) {
   const hiddenWorking = (d.machines || []).filter(m => fleetLocationHidden(m.location_id)
     && fleetPulseKeyFor(m) === 'working').length;
   const removed = d.removed || [];
+  const removedOlder = Number(d.removed_older || 0);
   host.innerHTML = `<div class="fleet-lead">
     <div class="fleet-lead-now">
       <span class="fleet-lead-number">${esc(generating)}</span>
@@ -10591,9 +10592,11 @@ function renderFleetCapacity(d) {
       (() => { const shown = fleetCapacityCount(d, fleetCapacityPick.key);
         return shown != null ? `<span class="dim">Showing ${shown} ${esc(fleetCapacityWord(fleetCapacityPick.key))}</span>` : ''; })()
       } <button type="button" class="sm" onclick="fleetCapacityClear()">Show all</button></div>` : ''}
-    ${removed.length ? `<div class="fleet-lead-foot"><span class="dim">${removed.length} removed here, still registered on ${removed.length === 1 ? 'its' : 'their'} site:</span> ${
+    ${removed.length ? `<div class="fleet-lead-foot"><span class="dim">${removed.length}${removedOlder
+      ? ` of ${removed.length + removedOlder}` : ''} removed here, still registered on ${removed.length === 1 ? 'its' : 'their'} site:</span> ${
       removed.map(entry => `<b>${esc(entry.label || entry.machine_id)}</b> <button type="button" class="sm"
-        onclick="fleetUndoRemove('${esc(entry.controller_id)}','${esc(entry.machine_id)}')">Undo</button>`).join(' · ')}</div>` : ''}
+        onclick="fleetUndoRemove('${esc(entry.controller_id)}','${esc(entry.machine_id)}')">Undo</button>`).join(' · ')}${removedOlder
+      ? ` <span class="dim">Older entries are not shown; every one is still recorded and still refused.</span>` : ''}</div>` : ''}
   </div>`;
   host.hidden = false;
 }
