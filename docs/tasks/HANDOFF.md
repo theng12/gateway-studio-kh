@@ -13,6 +13,16 @@ A macOS menubar app (`/Applications/gateway-kh.app`, bundle id `kh.gateway.menub
 
 ## Versions
 
+- **0.2.310** — 2026-12-02. **Fleet claim pool, off by default.** `gateway/claim_pool.py` serves
+  `/v1/fleet/claim|beat|release|answer|pool`; a controller presents the Fleet credential the Gateway
+  already stores for it, a node presents a short-lived HMAC grant its controller mints (the fleet
+  token never leaves the controller). One live lease per job, guaranteed by a partial unique index
+  plus `JobStore.mark_running`; expiry lapses the lease and `JobStore.unclaim` returns the job with
+  no attempt spent; a lapsed lease's answer is refused before anything reaches the job. Node claims
+  wait while their controller is live. Switch: `data/fleet-claims.local.json`
+  `{"enabled": true, "lease_seconds": 120}`. Contract for the Hub half:
+  `claim-pool-contract-20261201.md`. Also in this release: the Fleet page's removed-Macs list is
+  capped at 50 (newest first, `removed_older` beside it, every tombstone kept).
 - **0.2.274** — 2026-11-18. **Token usage on every job, whatever the outcome.** `_job_envelope`
   publishes `usage` (the lane's own figures) and `usage_source: "provider"` for a failed, cancelled,
   filtered or held job, from the evidence the adapters now always attach

@@ -345,6 +345,16 @@ def _token_for(controller_id: str) -> str:
         return ""
 
 
+def fleet_token_for(controller_id: str) -> str:
+    """A controller's Fleet credential — the same value work is dispatched with.
+
+    Exposed by name because the claim pool verifies the *same* secret coming back: a
+    controller that holds its own Fleet token can prove who it is to this Gateway with no
+    second credential to keep in step.
+    """
+    return _token_for(controller_id)
+
+
 def _set_token(controller_id: str, token: str, *, admin: bool = False) -> None:
     from .providers import registry
     registry.credentials.set_values(

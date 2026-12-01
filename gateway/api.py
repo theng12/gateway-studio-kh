@@ -5398,6 +5398,8 @@ from .admin import router as admin_router  # noqa: E402
 
 app.include_router(admin_router)
 extension_workers.install(app)
+from . import claim_pool  # noqa: E402 - the fleet claim pool's wire; off unless switched on
+app.include_router(claim_pool.router)
 
 
 #: What a **guest** session may reach under `/admin`, and nothing more.

@@ -3429,6 +3429,11 @@ class Worker:
                         background[fair_key(running)] = background.get(fair_key(running), 0) + 1
                 # A drain takes no new work; queued jobs stay queued, untouched.
                 due = [] if self.dispatch_paused() else scarcest_first(self.store.due(), groups, background)
+                # A job the claim pool owns must not be raced by the push dispatcher: while the
+                # switch is on, fleet work waits for a controller's claim instead. Off, this
+                # returns `due` untouched; an unreadable pool leaves the job to dispatch.
+                from . import claim_pool
+                due = claim_pool.leave_to_pool(due)
             except Exception:  # noqa: BLE001
                 log.exception("worker could not read due jobs")
                 due = []

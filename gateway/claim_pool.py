@@ -1,0 +1,609 @@
+"""Fleet claim pool — the Gateway as the one place a fleet job can be claimed from.
+
+Owner's model (2026-12-01): **one job, one lease, always.** A controller claims work on
+behalf of its fleet while it is alive and dispatches to its nodes exactly as today; a
+controller's nodes claim directly only once the controller's lease has lapsed. Additive to
+push dispatch — with the switch off, nothing in this module runs and every wire route below
+answers 503, so a bug here cannot break dispatch.
+
+The wire contract the Hub implements against is `claim-pool-contract-20261201.md` (kept in
+the developer's side-session notes for the fleet lead).
+
+**Why a lease table of its own rather than columns on `jobs`:** the grant must be atomic with
+"this job is no longer dispatched", and that already exists — `JobStore.mark_running` is a
+conditional UPDATE that only succeeds from `accepted` and nothing ever sent. The lease row is
+inserted first (its partial unique index on a live `job_id` is what makes two claimers
+impossible), then `mark_running` takes the job. If `mark_running` refuses (cancelled, or the
+push dispatcher won the race) the lease row is withdrawn and the next candidate is tried.
+Expiry is the mirror image: the row lapses and `JobStore.unclaim` puts the job straight back
+in the queue with no attempt spent — the same pair the worker uses for a drain.
+
+Liveness is a moment, never a latch: `heard` is refreshed by every authenticated controller
+claim and beat, and a controller is live while the last one is inside the lease window. A
+process restart forgets it, which is exactly what "the controller is down" means.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Header, Request
+from fastapi.responses import JSONResponse
+
+from .config import DATA_DIR
+
+log = logging.getLogger("gateway.claim_pool")
+
+router = APIRouter()
+
+#: The one switch. A JSON file beside the other `*.local.json` owner settings; absent or
+#: `{"enabled": false}` is off. `lease_seconds` is how long a lease (and a controller's
+#: liveness) survives without a beat.
+SETTINGS_PATH = Path(
+    os.environ.get("GATEWAY_CLAIM_POOL") or (DATA_DIR / "fleet-claims.local.json")
+)
+DEFAULT_LEASE_SECONDS = 120.0
+_LEASE_MIN, _LEASE_MAX = 15.0, 3600.0
+
+_settings_cache: dict[str, Any] = {"stamp": None, "value": {}}
+
+
+def _settings() -> dict[str, Any]:
+    try:
+        stat = SETTINGS_PATH.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        stamp = None
+    if stamp == _settings_cache["stamp"]:
+        return dict(_settings_cache["value"])
+    value: dict[str, Any] = {}
+    try:
+        parsed = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        value = parsed
+    _settings_cache["stamp"] = stamp
+    _settings_cache["value"] = value
+    return dict(value)
+
+
+def enabled() -> bool:
+    """True only for an explicit `true`. A typo or a missing file means off."""
+    return _settings().get("enabled") is True
+
+
+def lease_seconds() -> float:
+    try:
+        value = float(_settings().get("lease_seconds"))
+    except (TypeError, ValueError):
+        return DEFAULT_LEASE_SECONDS
+    return min(max(value, _LEASE_MIN), _LEASE_MAX)
+
+
+def reset_for_tests() -> None:
+    _settings_cache["stamp"] = None
+    _settings_cache["value"] = {}
+
+
+class PoolRefused(ValueError):
+    """A claimant was refused, with the stable wire code the Hub branches on."""
+
+    def __init__(self, status: int, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+class Pool:
+    """The durable leases and the questions asked of them. One process, one lock."""
+
+    def __init__(self, store: Any, path: str | Path | None = None) -> None:
+        self.store = store
+        self.path = Path(path or (DATA_DIR / "fleet-claims.sqlite3"))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._conn:
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS leases (
+                    claim_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    owner TEXT NOT NULL,
+                    owner_kind TEXT NOT NULL,
+                    controller_id TEXT NOT NULL,
+                    node_id TEXT,
+                    fencing INTEGER NOT NULL,
+                    lease_seconds REAL NOT NULL,
+                    granted_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    state TEXT NOT NULL
+                )
+                """
+            )
+            # One *live* lease per job. Lapsed and answered rows stay as history, so a late
+            # answer can still be found by its claim id and refused by name.
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS leases_active_job"
+                " ON leases(job_id) WHERE state = 'active'"
+            )
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS heard ("
+                " controller_id TEXT PRIMARY KEY, last_heard REAL NOT NULL)"
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # -- the lease questions ------------------------------------------------
+    def claim(self, jobs: list[dict[str, Any]], claimant: dict[str, Any], *,
+              resident_models: tuple[str, ...] | list[str] = (),
+              lease_seconds_for: float | None = None,
+              now: float | None = None) -> dict[str, Any] | None:
+        """Lease one job to `claimant`, or `None` when nothing was available.
+
+        `jobs` is the claimable set the caller assembled (`_claimable` on the wire path);
+        the pool decides order and exclusion. A node is refused while its controller is
+        live — that is the whole controller-before-nodes rule.
+        """
+        now = time.time() if now is None else now
+        span = lease_seconds_for or lease_seconds()
+        kind = str(claimant.get("kind") or "controller")
+        controller_id = str(claimant["controller_id"])
+        node_id = claimant.get("node_id") if kind == "node" else None
+        with self._lock:
+            self._sweep_locked(now)
+            if kind == "node" and self._live_locked(controller_id, now):
+                raise PoolRefused(
+                    409, "CONTROLLER_LEASING",
+                    "this controller is live and claims on behalf of its fleet;"
+                    " a node claims only after the controller's lease has lapsed",
+                )
+            self._hear_locked(controller_id, now)
+            residents = set(resident_models or ())
+            ranked = sorted(
+                jobs,
+                key=lambda job: (str(job.get("model_id") or "") not in residents,
+                                 float(job.get("created_at") or 0.0), str(job.get("id") or "")),
+            )
+            for job in ranked:
+                job_id = str(job.get("id") or "")
+                if not job_id:
+                    continue
+                lease = self._grant_locked(job_id, kind, controller_id, node_id, span, now)
+                if lease is None:
+                    continue  # another lease is live on this job: the partial index said so
+                take = getattr(self.store, "mark_running", None)
+                if take is not None and not take(job_id):
+                    # Cancelled since the caller read `due()`, or the push dispatcher won.
+                    # The lease row is withdrawn so it is not history of a grant that never ran.
+                    self._withdraw_locked(lease["claim_id"])
+                    continue
+                return {**lease, "job": job}
+            return None
+
+    def beat(self, claim_id: str | None, fencing: int | None, *,
+             owner: str, controller_id: str, now: float | None = None) -> dict[str, Any]:
+        """Renew one lease and the controller's liveness, or liveness alone (`claim_id` None)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._sweep_locked(now)
+            self._hear_locked(controller_id, now)
+            if claim_id is None:
+                return {"heard_at": now}
+            row = self._row_locked(claim_id)
+            if row is None or row["state"] != "active" or row["fencing"] != fencing:
+                raise PoolRefused(409, "LEASE_LAPSED", "this lease is no longer the live one")
+            if row["owner"] != owner:
+                raise PoolRefused(403, "LEASE_NOT_YOURS", "this lease belongs to another claimant")
+            expires_at = now + float(row["lease_seconds"])
+            with self._conn:
+                self._conn.execute("UPDATE leases SET expires_at = ? WHERE claim_id = ?",
+                                   (expires_at, claim_id))
+            return {"claim_id": claim_id, "fencing": row["fencing"], "expires_at": expires_at,
+                    "lease_seconds": row["lease_seconds"]}
+
+    def release(self, claim_id: str, fencing: int, *, owner: str,
+                now: float | None = None) -> dict[str, Any]:
+        """Give a leased job back to the pool, unchanged."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._sweep_locked(now)
+            row = self._row_locked(claim_id)
+            if row is None or row["state"] != "active" or row["fencing"] != fencing:
+                raise PoolRefused(409, "LEASE_LAPSED", "this lease is no longer the live one")
+            if row["owner"] != owner:
+                raise PoolRefused(403, "LEASE_NOT_YOURS", "this lease belongs to another claimant")
+            self._end_locked(claim_id, "released", row["job_id"])
+            return {"claim_id": claim_id, "released": True}
+
+    def answer(self, claim_id: str, fencing: int, *, owner: str,
+               now: float | None = None) -> dict[str, Any]:
+        """Retire the lease for an answer the fence accepts; the caller settles the job.
+
+        A lapsed lease's answer is **refused here, before anything reaches the job** — that
+        is the whole point of the fence. `answered` is written before settlement so a crash
+        between the two can never let the same work be leased again.
+        """
+        now = time.time() if now is None else now
+        with self._lock:
+            self._sweep_locked(now)
+            row = self._row_locked(claim_id)
+            if row is None or row["state"] != "active" or row["fencing"] != fencing:
+                raise PoolRefused(
+                    409, "LEASE_LAPSED",
+                    "this lease lapsed or was replaced; its answer is refused and nothing"
+                    " was recorded against the job",
+                )
+            if row["owner"] != owner:
+                raise PoolRefused(403, "LEASE_NOT_YOURS", "this lease belongs to another claimant")
+            self._end_locked(claim_id, "answered", row["job_id"])
+            return {"claim_id": claim_id, "job_id": row["job_id"], "fencing": row["fencing"]}
+
+    def status(self, *, now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        with self._lock:
+            self._sweep_locked(now)
+            rows = self._conn.execute(
+                "SELECT * FROM leases WHERE state = 'active' ORDER BY granted_at"
+            ).fetchall()
+        return {
+            "enabled": enabled(),
+            "lease_seconds": lease_seconds(),
+            "leases": [
+                {
+                    "claim_id": row["claim_id"],
+                    "job_id": row["job_id"],
+                    "owner": row["owner"],
+                    "owner_kind": row["owner_kind"],
+                    "expires_at": row["expires_at"],
+                    "fencing": row["fencing"],
+                    "state": row["state"],
+                }
+                for row in rows
+            ],
+        }
+
+    def live(self, controller_id: str, *, now: float | None = None) -> bool:
+        """Whether this controller has been heard inside the lease window."""
+        now = time.time() if now is None else now
+        with self._lock:
+            return self._live_locked(controller_id, now)
+
+    # -- locked internals ---------------------------------------------------
+    def _row_locked(self, claim_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM leases WHERE claim_id = ?", (claim_id,)
+        ).fetchone()
+
+    def _live_locked(self, controller_id: str, now: float) -> bool:
+        row = self._conn.execute(
+            "SELECT last_heard FROM heard WHERE controller_id = ?", (controller_id,)
+        ).fetchone()
+        return row is not None and 0 <= now - float(row["last_heard"]) < lease_seconds()
+
+    def _hear_locked(self, controller_id: str, now: float) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO heard (controller_id, last_heard) VALUES (?, ?)"
+                " ON CONFLICT(controller_id) DO UPDATE SET last_heard = excluded.last_heard",
+                (controller_id, now),
+            )
+
+    def _grant_locked(self, job_id: str, kind: str, controller_id: str, node_id: str | None,
+                      span: float, now: float) -> dict[str, Any] | None:
+        claim_id = "c_" + base64.urlsafe_b64encode(os.urandom(9)).decode().rstrip("=")
+        owner = controller_id if kind == "controller" else f"{controller_id}/{node_id}"
+        fencing_row = self._conn.execute(
+            "SELECT COALESCE(MAX(fencing), 0) + 1 AS next FROM leases").fetchone()
+        fencing = int(fencing_row["next"])
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO leases (claim_id, job_id, owner, owner_kind, controller_id,"
+                    " node_id, fencing, lease_seconds, granted_at, expires_at, state)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')",
+                    (claim_id, job_id, owner, kind, controller_id, node_id, fencing, span,
+                     now, now + span),
+                )
+        except sqlite3.IntegrityError:
+            return None
+        return {"claim_id": claim_id, "fencing": fencing, "owner": owner,
+                "owner_kind": kind, "expires_at": now + span, "lease_seconds": span}
+
+    def _withdraw_locked(self, claim_id: str) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM leases WHERE claim_id = ?", (claim_id,))
+
+    def _end_locked(self, claim_id: str, state: str, job_id: str) -> None:
+        with self._conn:
+            self._conn.execute("UPDATE leases SET state = ? WHERE claim_id = ?",
+                               (state, claim_id))
+        unclaim = getattr(self.store, "unclaim", None)
+        if unclaim is not None and not unclaim(job_id):
+            # The job was settled or already sent from under the lease (the supervisor's
+            # restart recovery can do both). Nothing to return; say so rather than raise.
+            log.warning("lease %s ended but job %s was not returned to the pool",
+                        claim_id, job_id)
+
+    def _sweep_locked(self, now: float) -> None:
+        rows = self._conn.execute(
+            "SELECT claim_id, job_id FROM leases WHERE state = 'active' AND expires_at <= ?",
+            (now,),
+        ).fetchall()
+        for row in rows:
+            self._end_locked(row["claim_id"], "lapsed", row["job_id"])
+            log.info("lease %s on job %s lapsed", row["claim_id"], row["job_id"])
+
+
+# -- the wire ---------------------------------------------------------------
+_pool: Pool | None = None
+_pool_lock = threading.Lock()
+
+
+def pool() -> Pool:
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            from .runtime import store
+            _pool = Pool(store)
+        return _pool
+
+
+def reset_pool_for_tests() -> None:
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.close()
+        _pool = None
+    reset_for_tests()
+
+
+_GRANT_PREFIX = "fg1."
+_GRANT_PATTERN = re.compile(r"^fg1\.([A-Za-z0-9_-]+)\.([0-9a-f]{64})$")
+
+
+def _bearer(authorization: str | None) -> str:
+    value = (authorization or "").strip()
+    return value[7:].strip() if value.lower().startswith("bearer ") else ""
+
+
+def _controllers() -> dict[str, str]:
+    """`controller_id -> stored fleet token`, the one credential a claim may present."""
+    from . import fleet
+
+    out: dict[str, str] = {}
+    for row in fleet.roster():
+        controller_id = str(row.get("id") or "")
+        token = fleet.fleet_token_for(controller_id) if controller_id else ""
+        if controller_id and token:
+            out[controller_id] = token
+    return out
+
+
+def _grant_payload(bearer: str) -> dict[str, Any] | None:
+    """A node's grant decoded and verified against its controller's stored token."""
+    match = _GRANT_PATTERN.match(bearer)
+    if match is None:
+        return None
+    encoded, signature = match.groups()
+    try:
+        padded = encoded + "=" * (-len(encoded) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("v") != 1:
+        return None
+    controller_id = str(payload.get("controller_id") or "")
+    token = _controllers().get(controller_id)
+    if not token:
+        return None
+    expected = hmac.new(token.encode(), (_GRANT_PREFIX + encoded).encode(),
+                        hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return None
+    if float(payload.get("expires_at") or 0) <= time.time():
+        return None
+    return payload
+
+
+def _claimant(authorization: str | None) -> dict[str, Any]:
+    """Who is calling: the controller whose stored token this is, or a node it vetted."""
+    bearer = _bearer(authorization)
+    if not bearer:
+        raise PoolRefused(401, "BAD_CREDENTIAL", "a fleet credential is required")
+    if bearer.startswith(_GRANT_PREFIX):
+        payload = _grant_payload(bearer)
+        if payload is None:
+            raise PoolRefused(401, "BAD_GRANT",
+                              "this node grant is not valid for any controller, or has expired")
+        node_id = str(payload.get("node_id") or "").strip()
+        if not node_id:
+            raise PoolRefused(401, "BAD_GRANT", "a node grant must name the node it is for")
+        return {"kind": "node", "controller_id": str(payload["controller_id"]),
+                "node_id": node_id,
+                "owner": f"{payload['controller_id']}/{node_id}"}
+    for controller_id, token in _controllers().items():
+        if hmac.compare_digest(token, bearer):
+            return {"kind": "controller", "controller_id": controller_id,
+                    "owner": controller_id}
+    raise PoolRefused(401, "BAD_CREDENTIAL",
+                      "this is not the fleet credential of any configured controller")
+
+
+def _off() -> JSONResponse:
+    return JSONResponse(status_code=503, content={
+        "code": "CLAIM_POOL_OFF",
+        "detail": "the claim pool is off; set fleet-claims.local.json to {\"enabled\": true}",
+    })
+
+
+def _refusal(exc: PoolRefused) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"code": exc.code, "detail": exc.detail})
+
+
+def _claimable(now: float) -> list[dict[str, Any]]:
+    """Pending jobs a remote fleet location offers — the pool's share of the queue."""
+    from .runtime import store
+
+    due = store.due(now) if hasattr(store, "due") else []
+    return [job for job in due if offers(job)]
+
+
+def offers(job: dict[str, Any]) -> bool:
+    """True when a *remote* location offers this job's model and modality.
+
+    Fail-open: anything unreadable means "not the pool's", so the push dispatcher keeps the
+    job. A pool that cannot answer must never strand work.
+    """
+    try:
+        from . import fleet
+
+        definition, _note = fleet.route(str(job.get("model_id") or ""),
+                                        str(job.get("modality") or ""))
+        if definition is None:
+            return False
+        provider_id = str(getattr(definition, "id", "") or "")
+        return (fleet.is_location_provider(provider_id)
+                and provider_id != fleet.provider_id_for(fleet.LOCAL_ID))
+    except Exception:  # noqa: BLE001 - see the docstring
+        return False
+
+
+def leave_to_pool(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The jobs the push dispatcher must not take while the pool owns this lane.
+
+    Returned unchanged when the switch is off, so the worker's only cost is one stat.
+    Called from `Worker._loop`; nothing else in dispatch changes.
+    """
+    if not enabled():
+        return jobs
+    return [job for job in jobs if not offers(job)]
+
+
+@router.post("/v1/fleet/claim")
+def claim(payload: dict[str, Any], authorization: str | None = Header(default=None)) -> Any:
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        stated = payload.get("claimant") if isinstance(payload.get("claimant"), dict) else {}
+        if str(stated.get("kind") or "") not in ("", claimant["kind"]):
+            raise PoolRefused(403, "CLAIMANT_MISMATCH",
+                              "the credential and the stated claimant kind disagree")
+        if claimant["kind"] == "node" and str(stated.get("node_id") or "") not in (
+                "", claimant["node_id"]):
+            raise PoolRefused(403, "CLAIMANT_MISMATCH", "the grant is for another node")
+        now = time.time()
+        span = payload.get("lease_seconds")
+        try:
+            span = float(span) if span is not None else None
+        except (TypeError, ValueError):
+            span = None
+        if span is not None:
+            span = min(max(span, _LEASE_MIN), _LEASE_MAX)
+        found = pool().claim(_claimable(now), claimant,
+                             resident_models=payload.get("resident_models") or (),
+                             lease_seconds_for=span, now=now)
+    except PoolRefused as exc:
+        return _refusal(exc)
+    if found is None:
+        return JSONResponse(status_code=204, content=None)
+    job = found.pop("job")
+    params = job.get("params")
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except ValueError:
+            params = {}
+    params = params or {}
+    return {**found, "job": {
+        "job_id": job["id"],
+        "modality": job.get("modality"),
+        "model_id": job.get("model_id"),
+        "params": params,
+        "priority": job.get("priority") or "normal",
+        "caller": job.get("caller"),
+        "created_at": job.get("created_at"),
+    }}
+
+
+@router.post("/v1/fleet/beat")
+def beat(payload: dict[str, Any], authorization: str | None = Header(default=None)) -> Any:
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        return pool().beat(payload.get("claim_id"), payload.get("fencing"),
+                           owner=claimant["owner"],
+                           controller_id=claimant["controller_id"])
+    except PoolRefused as exc:
+        return _refusal(exc)
+
+
+@router.post("/v1/fleet/release")
+def release(payload: dict[str, Any], authorization: str | None = Header(default=None)) -> Any:
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        return pool().release(str(payload.get("claim_id") or ""), payload.get("fencing"),
+                              owner=claimant["owner"])
+    except PoolRefused as exc:
+        return _refusal(exc)
+
+
+@router.post("/v1/fleet/answer")
+def answer(payload: dict[str, Any], authorization: str | None = Header(default=None)) -> Any:
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        verdict = payload.get("answer") if isinstance(payload.get("answer"), dict) else {}
+        if verdict.get("state") not in ("succeeded", "failed"):
+            raise PoolRefused(422, "ANSWER_INVALID",
+                              "answer.state must be 'succeeded' or 'failed'")
+        settled = pool().answer(str(payload.get("claim_id") or ""), payload.get("fencing"),
+                                owner=claimant["owner"])
+    except PoolRefused as exc:
+        return _refusal(exc)
+    from .runtime import store
+
+    job_id = settled["job_id"]
+    if verdict["state"] == "succeeded":
+        store.succeed(
+            job_id,
+            artifacts=verdict.get("artifacts") or None,
+            result=verdict.get("result") or None,
+            media_type=verdict.get("media_type") or None,
+        )
+    else:
+        error = verdict.get("error") if isinstance(verdict.get("error"), dict) else {}
+        store.fail(job_id, code=str(error.get("code") or "REMOTE_FAILED"),
+                   detail=str(error.get("detail") or "the claiming node reported a failure"),
+                   retryable=bool(error.get("retryable")))
+    return {"settled": True, "state": verdict["state"], "job_id": job_id}
+
+
+@router.get("/v1/fleet/pool")
+def pool_status(request: Request, authorization: str | None = Header(default=None)) -> Any:
+    """Operator view. Scoped by the same dependency every other admin route uses."""
+    from .admin import require_admin
+
+    require_admin(request, authorization)
+    return pool().status()

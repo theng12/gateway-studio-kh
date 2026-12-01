@@ -10,6 +10,13 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.310 — 2026-12-02
+
+- **The Gateway can now be the one place a fleet job is claimed from, with one job per lease.** Off by default: turn it on with `fleet-claims.local.json` `{"enabled": true}` and fleet work waits for a controller's claim instead of being pushed. A controller claims on behalf of its fleet and dispatches to its own Macs exactly as before; its nodes claim directly only after the controller's lease has lapsed. A claim prefers the model already resident on the claimant. A lease carries an owner, an expiry and a fencing token; a late answer from a lapsed lease is refused, never adopted. The next four lines of this file's history say what else shipped — the removed-Macs list below is the other change in this version.
+- **The Fleet page keeps every removal but draws only the newest fifty.** A fleet with hundreds of retired Macs no longer renders an unbounded list: the backend caps the published `removed` list at 50, newest first, keeps every tombstone in storage, and publishes `removed_older` so the page can say how many older ones it is holding back.
+
+---
+
 ## 0.2.309 — 2026-11-27
 
 - **A site that has not answered for a model is no longer offered for it.** Routing and admission now require a live, complete per-model reading. A missing, stale or incomplete `model_supply`, or Macs that do not hold the model, keep the job off that site; it moves elsewhere or waits with a sentence that says which. "We cannot tell" and "this site cannot run it" still read differently.
