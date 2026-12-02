@@ -62,10 +62,12 @@ def _submit(store: JobStore, label: str) -> dict:
     return row
 
 
-def _settings(*, enabled: bool = True, ceiling: float = 900.0) -> None:
+def _settings(*, enabled: bool = True, ceiling: float = 900.0,
+              max_seconds: float = 3600.0) -> None:
     claim_pool.SETTINGS_PATH.write_text(
         json.dumps({"enabled": enabled, "lease_seconds": LEASE,
-                    "wait_ceiling_seconds": ceiling}), encoding="utf-8")
+                    "wait_ceiling_seconds": ceiling,
+                    "wait_max_seconds": max_seconds}), encoding="utf-8")
     claim_pool.reset_for_tests()
 
 
@@ -225,6 +227,57 @@ class ClaimPoolTests(unittest.TestCase):
         self.assertEqual((first["failed"], second["failed"], third["failed"]), (0, 0, 0))
         self.assertIn("busy", store.deferred["j-busy"])
         self.assertEqual(third["waiting"], 1)
+
+    def test_a_busy_fleet_ends_at_the_total_cap(self) -> None:
+        """Progress beats the clock, the cap beats progress: a busy fleet is not endless.
+
+        Every extension stays under `wait_max_seconds` (one hour here); at the cap the job ends
+        `POOL_FLEET_BUSY` naming the Macs that stayed busy, rather than renewing for ever.
+        """
+        _settings(ceiling=900, max_seconds=3600)
+        job = _pool_job("j-endless", 1000.0)
+        store = _WaitStore([job])
+        busy = {"available": False, "busy_only": True, "candidates": [],
+                "rejections": [{"label": "office-imac", "reason": "no_slot"},
+                               {"label": "shops-imac", "reason": "spent"}]}
+        results = []
+        with patch.object(claim_pool, "offers", return_value=True):
+            # 15, 30 and 45 minutes: each one renews the wait.
+            for offset in (901.0, 1801.0, 2701.0):
+                out = claim_pool.settle_waiting(store, now=1000.0 + offset,
+                                                eligibility=lambda _: busy)
+                results.append(out["failed"])
+            final = claim_pool.settle_waiting(store, now=1000.0 + 3601.0,
+                                              eligibility=lambda _: busy)
+        self.assertEqual(results, [0, 0, 0], "below the cap the busy fleet keeps the job waiting")
+        self.assertEqual(final["failed"], 1)
+        code, detail = store.failed["j-endless"]
+        self.assertEqual(code, "POOL_FLEET_BUSY")
+        self.assertIn("office-imac", detail)
+        self.assertIn("shops-imac", detail)
+        self.assertIn("stayed busy for 60 min", detail)
+        self.assertIn("retrying is safe", detail)
+
+    def test_a_busy_wait_shows_its_absolute_end(self) -> None:
+        _settings(ceiling=900, max_seconds=3600)
+        job = _pool_job("j-clock", 1000.0)
+        store = _WaitStore([job])
+        busy = {"available": False, "busy_only": True, "candidates": [],
+                "rejections": [{"label": "office-imac", "reason": "no_slot"}]}
+        with patch.object(claim_pool, "offers", return_value=True):
+            first = claim_pool.settle_waiting(store, now=2000.0,
+                                              eligibility=lambda _: busy)
+            reading_reason = store.deferred["j-clock"]
+        self.assertEqual(first["failed"], 0, "the ordinary busy extension still works")
+        self.assertIn("busy", reading_reason)
+        self.assertRegex(reading_reason, r"ends by \d{1,2}:\d{2} at the latest",
+                         "the row names the time after which it ends either way")
+        # And a job inside its first window carries the same absolute end.
+        store.jobs[0]["defer_reason"] = "Waiting for a Mac to claim it"
+        with patch.object(claim_pool, "offers", return_value=True):
+            claim_pool.settle_waiting(store, now=1100.0,
+                                      eligibility=lambda _: busy)
+        self.assertRegex(store.deferred["j-clock"], r"ends by \d{1,2}:\d{2}")
 
     def test_a_claim_inside_the_ceiling_still_runs(self) -> None:
         _settings(ceiling=900)

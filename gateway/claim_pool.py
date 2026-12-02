@@ -96,6 +96,10 @@ def lease_seconds() -> float:
 #: placement rule does not describe it. The owner's standing default for a free wait is 15
 #: minutes; `fleet-claims.local.json` `{"wait_ceiling_seconds": 900}` overrides it live.
 DEFAULT_WAIT_CEILING_SECONDS = 900.0
+#: The **total** wait one job may serve in the pool, whatever the fleet reports. The rolling
+#: deadline below is bounded by it, so "every Mac is busy" can never extend a job for ever:
+#: at the cap it ends `POOL_FLEET_BUSY`. Default one hour, adjustable beside the ceiling.
+DEFAULT_WAIT_MAX_SECONDS = 3600.0
 _WAIT_MIN, _WAIT_MAX = 60.0, 6 * 3600.0
 #: Never fail an empty-candidate job on an unread fleet: a location this Gateway has not read
 #: yet may well be up. The reason is rewritten on the row every minute so the wait is visible.
@@ -111,6 +115,21 @@ def wait_ceiling_seconds() -> float:
     except (TypeError, ValueError):
         return DEFAULT_WAIT_CEILING_SECONDS
     return min(max(value, _WAIT_MIN), _WAIT_MAX)
+
+
+def wait_max_seconds() -> float:
+    """The total a job may wait, never below the rolling ceiling and never above six hours."""
+    ceiling = wait_ceiling_seconds()
+    try:
+        value = float(_settings().get("wait_max_seconds"))
+    except (TypeError, ValueError):
+        value = DEFAULT_WAIT_MAX_SECONDS
+    return min(max(value, ceiling), _WAIT_MAX)
+
+
+def _clock(moment: float) -> str:
+    """An absolute local time for a row: the owner reads these on his own Mac."""
+    return time.strftime("%H:%M", time.localtime(moment))
 
 
 def reset_for_tests() -> None:
@@ -626,6 +645,13 @@ def _candidate_names(reading: dict[str, Any]) -> str:
     return ", ".join(names)
 
 
+def _busy_names(reading: dict[str, Any]) -> str:
+    """The locations that had the model and no room, for the busy ending's sentence."""
+    names = [str(item.get("label") or item.get("location_id") or "a Mac")
+             for item in (reading.get("rejections") or [])[:4]]
+    return ", ".join(names) or "the Macs that can run it"
+
+
 def settle_waiting(store: Any, *, now: float | None = None,
                    eligibility: Any = None) -> dict[str, int]:
     """Give every waiting pool job either a deadline it can see or a terminal answer.
@@ -655,6 +681,7 @@ def settle_waiting(store: Any, *, now: float | None = None,
     if read is None:
         return out
     ceiling = wait_ceiling_seconds()
+    cap = wait_max_seconds()
     read_eligibility = eligibility or _eligibility
     defer = getattr(store, "defer", None)
     fail = getattr(store, "fail", None)
@@ -667,11 +694,11 @@ def settle_waiting(store: Any, *, now: float | None = None,
         out["checked"] += 1
         created = float(job.get("created_at") or moment)
         with _wait_lock:
-            deadline = _wait_deadlines.get(job_id, created + ceiling)
+            deadline = min(_wait_deadlines.get(job_id, created + ceiling), created + cap)
         minutes = max(1, int((ceiling + 59) // 60))
         if moment < deadline:
             reason = (f"Waiting for a Mac to claim it — {int((deadline - moment) // 60) + 1}"
-                      f" of {minutes} min allowed, then it ends with a reason")
+                      f" of {minutes} min allowed; ends by {_clock(deadline)} at the latest")
             if defer is not None and reason[:300] != str(job.get("defer_reason") or ""):
                 defer(job_id, delay_s=0, reason=reason)
             out["waiting"] += 1
@@ -689,13 +716,30 @@ def settle_waiting(store: Any, *, now: float | None = None,
             with _wait_lock:
                 _wait_deadlines.pop(job_id, None)
             continue
-        if reading.get("busy_only") and defer is not None:
-            # Progress beats the clock: the fleet can run this job, it is just working.
+        if reading.get("busy_only"):
+            names = _busy_names(reading)
+            if moment - created >= cap:
+                # **Progress beats the clock, but the total cap beats progress.** The fleet
+                # stayed busy for the whole allowance; this is a terminal answer, not another
+                # renewal, or the wait would have no end at all.
+                if fail is not None:
+                    fail(job_id, code="POOL_FLEET_BUSY", retryable=True, detail=(
+                        f"Every Mac that can run '{model_id}' stayed busy for"
+                        f" {int((moment - created) // 60)} min, so the job was withdrawn from"
+                        f" the pool: {names}. Nothing was sent to any provider, so retrying is"
+                        f" safe."))
+                    out["failed"] += 1
+                with _wait_lock:
+                    _wait_deadlines.pop(job_id, None)
+                continue
+            # The fleet can run this job, it is just working: one more window, never past the cap.
             with _wait_lock:
-                _wait_deadlines[job_id] = moment + ceiling
-            defer(job_id, delay_s=0, reason=(
-                f"Waiting for a claimant — every Mac that can run '{model_id}' is busy;"
-                f" checked again in {minutes} min"))
+                _wait_deadlines[job_id] = min(moment + ceiling, created + cap)
+            if defer is not None:
+                defer(job_id, delay_s=0, reason=(
+                    f"Waiting for a claimant — every Mac that can run '{model_id}' is busy"
+                    f" ({names}); checked again in {minutes} min, ends by"
+                    f" {_clock(min(moment + ceiling, created + cap))} at the latest"))
             out["waiting"] += 1
             continue
         if fail is not None:
