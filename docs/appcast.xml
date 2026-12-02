@@ -11,16 +11,17 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
         <item>
-          <title>Version 0.2.312</title>
-          <pubDate>Tue, 01 Dec 2026 17:54:57 +0000</pubDate>
-          <sparkle:version>0.2.312</sparkle:version>
-          <sparkle:shortVersionString>0.2.312</sparkle:shortVersionString>
+          <title>Version 0.2.313</title>
+          <pubDate>Wed, 02 Dec 2026 06:58:24 +0000</pubDate>
+          <sparkle:version>0.2.313</sparkle:version>
+          <sparkle:shortVersionString>0.2.313</sparkle:shortVersionString>
           <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-          <description><![CDATA[- **The Gateway can now be the one place a fleet job is claimed from, with one job per lease.** Off by default: turn it on with `fleet-claims.local.json` `{"enabled": true}` and fleet work waits for a controller's claim instead of being pushed. A controller claims on behalf of its fleet and dispatches to its own Macs exactly as before; its nodes claim directly only after the controller's lease has lapsed. A claim prefers the model already resident on the claimant. A lease carries an owner, an expiry and a fencing token; a late answer from a lapsed lease is refused, never adopted.
-        - **Each Mac gets its own claim token, and it can be revoked on its own.** A controller mints one token per node through the Gateway with its Fleet credential; the token is shown once, stored only as its digest, and may do nothing but claim, beat, release and answer. Minting again rotates it, revoking it stops that Mac alone, and a node token can never act as its controller. The Fleet credential and the Gateway admin key never reach a node.
-        - **An answered claim no longer puts its job back in the queue.** The lease ends when the fence accepts the answer, and the job stays with that answer until it is settled; returning it to the queue in between would have let the dispatcher send the same job a second time.
-        - **The Fleet page keeps every removal but draws only the newest fifty.** A fleet with hundreds of retired Macs no longer renders an unbounded list: the backend caps the published `removed` list at 50, newest first, keeps every tombstone in storage, and publishes `removed_older` so the page can say how many older ones it is holding back.]]></description>
-          <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.312/0a23be718b57-Gateway.Studio.KH-0.2.312-4edc81ae-202612011753.dmg" length="69542669" type="application/octet-stream" sparkle:edSignature="MFYpX0G87lZ6Aulofog8b3Tn8g4IL2C4TdAi+uciVd3REygfQt10zuMMzCtj+qMSV8l/xBV2DjExJEKipRPGBw==" />
+          <description><![CDATA[- **A job waiting in the claim pool now has its own deadline and four ways to end, none of them "wait for ever".** It waits for a Mac to claim it, not for a placement: a free Mac nobody used ends `POOL_NEVER_CLAIMED` naming it; nothing that could take it ends `POOL_NO_CLAIMANT`; a fleet that stays busy ends `POOL_FLEET_BUSY` at the total cap (`wait_max_seconds`, one hour) naming the busy Macs. Below the cap a busy fleet renews the wait, and the row always names the time it ends by. Both settings are yours to change.
+        - **A claimed job's finished file comes home.** The Mac that claims a job uploads each result to the Gateway under its own claim, and every existing Story route serves it — an image or voice job claimed from the pool is now usable, not just text.
+        - **A claimed job can no longer report success for a file that never arrived.** An answer that names artefacts is refused unless that many files were actually uploaded, so a success whose links 404 is never recorded.
+        - **A claiming Mac's credential opens exactly one door.** Its token can claim, beat, answer and upload its own result, and nothing else.
+        - **The claim pool still ships off by default.** Nothing changes for a Gateway that has not switched it on.]]></description>
+          <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.313/ae99ea0afbdf-Gateway.Studio.KH-0.2.313-1e176dfe-202612020655.dmg" length="71801697" type="application/octet-stream" sparkle:edSignature="kzbLulZ5UQljbp5mn2mvX60ZPKkbQis/Sv5dHjmlKGvf0gR7+f8ZDreVdc2SpbJA3p/WjW6s/Q1Ozi+7uENFAA==" />
         </item>
         <item>
           <title>Version 0.2.309</title>
