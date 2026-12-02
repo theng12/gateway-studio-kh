@@ -388,6 +388,26 @@ class ClaimPoolTests(unittest.TestCase):
         self.assertIn("1024 bytes", body["detail"])
         self.assertNotEqual(self.store.get(job["id"])["state"], "succeeded")
 
+    def test_the_artefact_door_opens_only_for_a_claimant_credential(self) -> None:
+        """The upload middleware refuses the body before it is spooled — so the door must open
+        for a `gcn_` token, and only while the pool is on."""
+        from fastapi.testclient import TestClient
+        from gateway import api as api_module
+
+        client = TestClient(api_module.app)
+        body = {"file": ("a.png", PNG, "image/png")}
+        form = {"mediaType": "image/png", "fencing": "1"}
+        with patch.object(claim_pool, "pool", lambda: self.pool), \
+             patch.object(api_module, "store", self.store):
+            anonymous = client.post("/v1/fleet/claim/c_x/artifact", files=body, data=form)
+            self.assertEqual(anonymous.status_code, 401,
+                             "no credential: refused before the bytes are read")
+            token = claim_pool.mint_node_token(CONTROLLER, NODE["node_id"])["node_token"]
+            named = client.post("/v1/fleet/claim/c_x/artifact", files=body, data=form,
+                                headers={"Authorization": "Bearer " + token})
+        self.assertEqual(named.status_code, 409, "the credential passes; the fence refuses")
+        self.assertEqual(named.json()["code"], "LEASE_LAPSED")
+
     def test_an_answer_declaring_files_that_never_arrived_does_not_succeed(self) -> None:
         job, lease, token = self._leased_job("answer-without-file")
         auth = "Bearer " + token

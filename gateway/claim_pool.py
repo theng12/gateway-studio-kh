@@ -596,6 +596,20 @@ def _claimant(authorization: str | None) -> dict[str, Any]:
                       "this is not the fleet credential of any configured controller")
 
 
+def recognizes(authorization: str | None) -> bool:
+    """True for a credential this pool would accept — the API's pre-body check asks this.
+
+    The upload middleware refuses an unauthenticated body before it is spooled, and it only knows
+    the gateway key, a guest key and a browser worker's token. A claimant's own credential is none
+    of those, so the door would 401 before the route could check the fence.
+    """
+    try:
+        _claimant(authorization)
+        return True
+    except PoolRefused:
+        return False
+
+
 def _off() -> JSONResponse:
     return JSONResponse(status_code=503, content={
         "code": "CLAIM_POOL_OFF",

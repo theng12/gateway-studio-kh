@@ -385,6 +385,13 @@ def _upload_credentials_ok(scope: Any) -> bool:
         if ((scope.get("path") or "").startswith("/api/workers/") and extension_workers.enabled()
                 and extension_workers.worker_for(token) is not None):
             return True
+        # A claimant's own credential opens its artefact door only, and only while the pool is on.
+        from . import claim_pool
+
+        path = scope.get("path") or ""
+        if (path.startswith("/v1/fleet/claim/") and path.endswith("/artifact")
+                and claim_pool.enabled() and claim_pool.recognizes(authorization)):
+            return True
     cookie_header = (headers.get(b"cookie") or b"").decode("latin-1")
     for part in cookie_header.split(";"):
         name, _, value = part.strip().partition("=")
