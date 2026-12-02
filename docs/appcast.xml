@@ -10,6 +10,19 @@
     <link>https://theng12.github.io/gateway-studio-kh/appcast.xml</link>
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
+    <item>
+      <title>Version 0.2.314</title>
+      <pubDate>Wed, 02 Dec 2026 14:33:37 +0000</pubDate>
+      <sparkle:version>0.2.314</sparkle:version>
+      <sparkle:shortVersionString>0.2.314</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **The Fleet page now says one thing a row: Working, or Not working and why.** Offline, Not answering, Behind on version, Problem or Lite mode — one plain word, with the Health word, the cause sentence and the 7-day drops moved into the row's Details so the list can be read at a glance.
+- **The counts at the top are those same buckets.** Working, Not working, Offline, Not answering, Behind on version, Lite mode and Not checked, each a button that filters the list to exactly the rows it counted. Pressing it again shows all.
+- **Not working comes first.** The list opens on the Macs that need attention, then the rows nobody could check, then the ones that are working.
+- **A machine behind on version is visibly different from one that is offline**, and a Mac in Lite Mode is no longer counted as a fault.
+- **Nothing was dropped.** Every earlier detail — health, likely cause, drops, last seen, disk, RAM, network, actions — is one click below in Details.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.314/8249c7a6031e-Gateway.Studio.KH-0.2.314-2bc2841a-202612021428.dmg" length="70187380" type="application/octet-stream" sparkle:edSignature="/bS/CLjrf3x9Ou9QGTJt2uBxjuuK3dGT+RL8qiun00mF+VbZSEzjKnjrkx8P3qcDJlEmOlJrtzfHq3whHC2TCw==" />
+    </item>
         <item>
           <title>Version 0.2.313</title>
           <pubDate>Wed, 02 Dec 2026 06:58:24 +0000</pubDate>
