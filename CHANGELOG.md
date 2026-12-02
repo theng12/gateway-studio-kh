@@ -10,6 +10,16 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.314 — 2026-12-02
+
+- **The Fleet page now says one thing a row: Working, or Not working and why.** Offline, Not answering, Behind on version, Problem or Lite mode — one plain word, with the Health word, the cause sentence and the 7-day drops moved into the row's Details so the list can be read at a glance.
+- **The counts at the top are those same buckets.** Working, Not working, Offline, Not answering, Behind on version, Lite mode and Not checked, each a button that filters the list to exactly the rows it counted. Pressing it again shows all.
+- **Not working comes first.** The list opens on the Macs that need attention, then the rows nobody could check, then the ones that are working.
+- **A machine behind on version is visibly different from one that is offline**, and a Mac in Lite Mode is no longer counted as a fault.
+- **Nothing was dropped.** Every earlier detail — health, likely cause, drops, last seen, disk, RAM, network, actions — is one click below in Details.
+
+---
+
 ## 0.2.313 — 2026-12-02
 
 - **A job waiting in the claim pool now has its own deadline and four ways to end, none of them "wait for ever".** It waits for a Mac to claim it, not for a placement: a free Mac nobody used ends `POOL_NEVER_CLAIMED` naming it; nothing that could take it ends `POOL_NO_CLAIMANT`; a fleet that stays busy ends `POOL_FLEET_BUSY` at the total cap (`wait_max_seconds`, one hour) naming the busy Macs. Below the cap a busy fleet renews the wait, and the row always names the time it ends by. Both settings are yours to change.
