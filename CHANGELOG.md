@@ -10,6 +10,15 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.315 — 2026-12-02
+
+- **The Fleet page is one line, the status buttons and the list.** It opens on "33 Macs · 21 working · 12 need attention", a search box, the buttons All / Working / Not working / Offline / Not answering / Behind on version / Lite mode, and one row a Mac — Not working first, one plain word a row. Everything else (view, sort, location, bulk actions, warnings, the flapping threshold, work orders, final rendering) is behind one More button; sites have their own Locations tab.
+- **A Mac's own version is read and compared.** The roster may state `app_version`; each row shows it in Details and the page marks a Mac behind when it is older than the version this Gateway targets — using the same comparison the site row already uses. A Mac that answered but reports no version is **Behind on version** with the plain reason "too old to report its version"; a Mac that did not answer is Offline and its version is not judged. Absence is never read as current.
+- **Appearance is one popup.** System / Light / Dark in a single control instead of a segmented pill that clipped to two visible options and drew the unselected ones grey.
+- **The update message no longer stays after the problem has gone.** A blocked update line re-checks once a minute against the launcher's install marker, and the arrow button becomes **Check again**.
+
+---
+
 ## 0.2.314 — 2026-12-02
 
 - **The Fleet page now says one thing a row: Working, or Not working and why.** Offline, Not answering, Behind on version, Problem or Lite mode — one plain word, with the Health word, the cause sentence and the 7-day drops moved into the row's Details so the list can be read at a glance.
