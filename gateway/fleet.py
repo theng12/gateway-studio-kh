@@ -3682,10 +3682,16 @@ def machines_flat(rows: list[dict]) -> list[dict]:
             # needing attention: its state is the workstation's word. A job still finishing there stays `working`.
             if workstation_resting({"workstation": workstation}) and str(state or "").lower() != "working":
                 state, why, code = workstation["state"], None, None
-            # A node's own Hub version, as its controller last read it; the controller's own Mac is
-            # the controller's version.
-            version = node.get("version") or (startup or {}).get("app_version") \
-                or (row.get("version") if mid == "local" else None)
+            # A Mac's own reported app version. **`app_version` is the field a Mac states about
+            # itself** (roster `nodes[].app_version`, or the machine's own startup report); older
+            # Hubs publish none, so `node.version` (the Hub version the controller last read) and
+            # the controller's own version remain the fallbacks — an old Hub keeps working.
+            # Only a non-empty string counts; anything else is absence, never a guess.
+            def _stated(value):
+                return value.strip() if isinstance(value, str) and value.strip() else None
+            version = (_stated(machine.get("app_version")) or _stated(node.get("app_version"))
+                       or _stated(node.get("version")) or _stated((startup or {}).get("app_version"))
+                       or (_stated(row.get("version")) if mid == "local" else None))
             limitation = _limitation_fields(entry)
             # "Some reporters missing" on a Mac whose only silent reporter is a studio it does not run
             # is that same artefact again, not a third finding.
@@ -3731,6 +3737,11 @@ def machines_flat(rows: list[dict]) -> list[dict]:
                 # mistaken for a live one by a reader that only has the machine row.
                 "attention_status": _attention_status(attention_source, attention_measured_at),
                 "checked_in_at": node.get("last_seen_at"),
+                # The Mac's own version and **how it compares to the Hub version this build
+                # targets** — the same `hub_version_relation` the site row already uses, so
+                # "current" has one definition. `None` is absence, never "up to date".
+                "app_version": version,
+                "version_relation": _hub_version_relation(version),
                 "hub_version": version,
                 "version_status": version_status(
                     version, latest,

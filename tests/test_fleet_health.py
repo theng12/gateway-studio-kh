@@ -69,10 +69,14 @@ def idle_entry(mid: str, *, state: str = "needs_attention", latest_state: str = 
     }
 
 
-def node(mid: str, *, version: str = LATEST, state: str = "reachable", detail: str | None = None) -> dict:
-    return {"id": mid, "name": mid, "state": state, "role": "agent", "version": version,
-            "address": f"http://100.64.0.{len(mid)}:47873", "detail": detail,
-            "last_seen_at": NOW - 5, "studios": [{"id": s, "modality": s} for s in (*STUDIOS, "video")]}
+def node(mid: str, *, version: str | None = LATEST, state: str = "reachable",
+         detail: str | None = None, app_version: str | None = None) -> dict:
+    row = {"id": mid, "name": mid, "state": state, "role": "agent", "version": version,
+           "address": f"http://100.64.0.{len(mid)}:47873", "detail": detail,
+           "last_seen_at": NOW - 5, "studios": [{"id": s, "modality": s} for s in (*STUDIOS, "video")]}
+    if app_version is not None:
+        row["app_version"] = app_version
+    return row
 
 
 def machine(mid: str, *, reachable: bool = True, free: float = 160.0, start: dict | None = None) -> dict:
@@ -343,6 +347,33 @@ class AStalledJobLineNamesWhoActsAndByWhen(unittest.TestCase):
         self.assertIn("is stalled", got["message"])
         self.assertNotIn("0 min", got["message"], "an absent duration was rendered as a zero")
         self.assertNotIn("past the", got["message"])
+
+
+class AMacsOwnVersionIsReadHonestly(unittest.TestCase):
+    """Owner, 2026-12-02: "add the version to the heartbeat". Absence is never "current"."""
+
+    def test_a_roster_app_version_is_published_and_compared_to_the_target(self) -> None:
+        row = group()
+        row["nodes"][0] = node("node-1", version=None, app_version="0.6.120")
+        flat, _, _ = read(row)
+        self.assertEqual(flat["node-1"]["app_version"], "0.6.120")
+        self.assertEqual(flat["node-1"]["version_relation"], "older")
+
+    def test_the_stated_app_version_wins_over_the_older_reading(self) -> None:
+        row = group()
+        row["nodes"][0] = node("node-1", version=LATEST, app_version="0.6.120")
+        flat, _, _ = read(row)
+        self.assertEqual(flat["node-1"]["app_version"], "0.6.120",
+                         "the Mac's own app_version outranks the controller's older reading")
+        self.assertEqual(flat["node-1"]["version_relation"], "older")
+
+    def test_no_version_anywhere_stays_absent_never_a_guess(self) -> None:
+        row = group()
+        row["nodes"][0] = node("node-1", version=None)
+        row["machines"][1] = machine("node-1", start=startup(*STUDIOS, version=None))
+        flat, _, _ = read(row)
+        self.assertIsNone(flat["node-1"]["app_version"])
+        self.assertIsNone(flat["node-1"]["version_relation"])
 
 
 if __name__ == "__main__":
