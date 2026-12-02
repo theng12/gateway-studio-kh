@@ -104,6 +104,13 @@ test('a machine behind on version reads differently from an offline one', () => 
   assert.match(groups, /Offline/);
 });
 
+test('a row with no state and no reachability is Not checked, never Working', () => {
+  const { ctx } = harness(PAYLOAD);
+  ctx.__setPayload(PAYLOAD);
+  assert.equal(vm.runInContext(
+    "fleetBucket({kind:'machine', row: {machine:'x', reachable:null}}).key", ctx), 'notchecked');
+});
+
 test('a chip filters the Groups list to exactly the rows it counted', () => {
   const { ctx } = harness(PAYLOAD);
   ctx.__setPayload(PAYLOAD);

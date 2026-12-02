@@ -7883,6 +7883,8 @@ function fleetBucket(item) {
     return { key: 'notworking', why: 'Problem', word: 'Not working', health: 'warn' };
   if (String(row.version_status || '').toLowerCase() === 'behind')
     return { key: 'notworking', why: 'Behind on version', word: 'Not working', health: 'warn' };
+  // No state and no reachability is not measured: unknown, never "Working".
+  if (!state && row.reachable !== true) return { key: 'notchecked', word: 'Not checked', health: '' };
   return { key: 'working', word: 'Working', health: 'ok' };
 }
 
