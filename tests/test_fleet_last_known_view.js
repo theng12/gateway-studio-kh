@@ -196,24 +196,19 @@ test('a carried row keeps its site\'s place in the list', async () => {
   await ctx.loadFleet();
   const table = ctx.nodes.get('fleet-machines-wrap').innerHTML;
   const at = name => table.indexOf(`>${name}<`);
-  // The Machines table now draws the page's shared order (the same one the cards use): the Mac
-  // that is down first, measured rows next, and the carried pair last — still together, still in
-  // the order the Gateway sent them, never scattered between measured rows of other sites.
-  assert.ok(at('b1') < at('g1'), 'the down Mac comes first, as the cards draw it');
-  assert.ok(at('g1') < at('m1'), 'a measured row is never drawn after a carried one');
+  // The shared order: the Mac that is down first, then the rows nobody checked, then the ones
+  // that are working. A carried pair stays together, in the order the Gateway sent it.
+  assert.ok(at('b1') < at('m1'), 'the down Mac comes first');
   assert.ok(at('m1') < at('m2'), 'the slow site\'s rows stay together');
+  assert.ok(at('m2') < at('g1'), 'a row nobody checked comes before a row that is working');
 });
 
-test('the summary says how many rows were carried, apart from the measured online count', async () => {
+test('a carried row reads "Not checked" in the Groups list, never Working or Offline', async () => {
   const ctx = context(sample());
   await ctx.loadFleet();
-  const summary = ctx.nodes.get('fleet-summary').innerHTML;
-  // Measured: two Macs in total, both online (g1 ready, b1 offline is not online — so 1).
-  assert.match(summary, /<b>1<\/b> of 2 Macs online/);
-  // **Not counted either way** (owner's wording, 2026-10-30): the header's issue count says how
-  // many rows were left out, so "2 issues" can never be read as including them.
-  assert.match(summary, /2 not counted, shown from their last report/);
-  assert.match(summary, /<b>2<\/b> issues: 2 down · 0 degraded · 0 info/);
+  const groups = ctx.nodes.get('fleet-body').innerHTML;
+  assert.match(groups, /Not checked/);
+  assert.match(groups, /Not working — Offline/);
   assert.match(ctx.nodes.get('fleet-status').innerHTML, /2 shown from their last report/);
 });
 

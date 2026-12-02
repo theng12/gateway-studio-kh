@@ -83,9 +83,9 @@ test('the lead says what it did not check, beside the other counts', () => {
   const { ctx, nodes } = harness(PAYLOAD);
   vm.runInContext('renderFleetCapacity(__p);', Object.assign(ctx, { __p: PAYLOAD }));
   const lead = nodes.get('fleet-capacity').innerHTML;
-  assert.match(lead, /fleet-lead-number">8</);
+  assert.match(lead, /fleet-lead-number">3</);   // three sites did not answer
   assert.match(lead, /42 Macs not checked/);
-  assert.match(lead, /4 sites not answering/);
+  assert.match(lead, />3 not answering</);
   assert.doesNotMatch(lead, /not reporting/);
   // The tooltip names every silent site with its own cause and when it was last heard from.
   assert.match(lead, /1100: no answer in time, last heard \d\d:\d\d/);
@@ -131,7 +131,7 @@ test('the lead keeps the SSH-hidden line working beside the new count', () => {
   const { ctx, nodes } = harness(PAYLOAD);
   vm.runInContext('renderFleetCapacity(__p);', Object.assign(ctx, { __p: PAYLOAD }));
   const lead = nodes.get('fleet-capacity').innerHTML;
-  assert.match(lead, /sites not answering/);
+  assert.match(lead, /not answering/);
   assert.match(lead, /Macs not checked/);
 });
 

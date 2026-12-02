@@ -213,7 +213,7 @@ test('the filters are the Gateway\'s words, and they filter the table', async ()
     machine({ machine: 'c', label: 'c', history: history({ drops_day: 6, problematic: true }) }),
   ]));
   await ctx.loadFleet();
-  assert.match(ctx.nodes.get('fleet-filter').innerHTML, /All machines/);
+  assert.match(ctx.nodes.get('fleet-filter').innerHTML, />All</);
   ctx.fleetSetFilter('offline');
   let html = ctx.nodes.get('fleet-machines-wrap').innerHTML;
   assert.match(html, />b</);
@@ -295,7 +295,7 @@ test('the Locations table follows the page Sort, worst first by default', async 
   ctx.fleetSetSort('name');
   assert.ok(table().indexOf('Alpha room') < table().indexOf('Zulu room'),
     'the visible Sort control is what chooses the order');
-  ctx.fleetSetFilter('offline');
+  ctx.fleetSetFilter('notanswering');
   assert.match(table(), /Zulu room/);
   assert.doesNotMatch(table(), /Alpha room/);
   ctx.fleetSetFilter('problematic');

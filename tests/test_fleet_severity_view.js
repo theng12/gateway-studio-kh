@@ -44,7 +44,7 @@ function context(payload = null) {
     'fleet-threshold', 'fleet-machines-wrap', 'fleet-status', 'fleet-warnings', 'fleet-locations-wrap',
     'fleet-locations-status', 'fleet-models-wrap', 'fleet-models-status', 'fleet-jobs-wrap',
     'fleet-jobs-status', 'fleet-jobs-problems', 'fleet-tabs', 'fleet-search', 'fleet-location',
-    'fleet-drops', 'fleet-threshold-note']) nodes.set(id, element());
+    'fleet-drops', 'fleet-threshold-note', 'fleet-capacity']) nodes.set(id, element());
   const ctx = vm.createContext({
     document: {
       getElementById: id => nodes.get(id), querySelector: () => null, activeElement: null,
@@ -211,7 +211,7 @@ test('a Wi-Fi line on a Mac that is down is honest secondary text, not blue', as
   await ctx.loadFleet();
   const card = ctx.nodes.get(GROUPS).innerHTML;
   // The words and the red state pill stay; the informational line is not blue.
-  assert.match(card, />Offline</);
+  assert.match(card, /Not working — Offline/);
   assert.match(card, /Likely cause: It is on Wi-Fi/);
   assert.doesNotMatch(card, /class="msg info">Likely cause/);
   assert.doesNotMatch(card, /color:var\(--info-text\)">It is on Wi-Fi/);
@@ -256,8 +256,8 @@ test('a degraded-but-running Mac is yellow: its attention line and its chips', a
   })]));
   await ctx.loadFleet();
   assert.match(ctx.nodes.get(GROUPS).innerHTML, /class="msg warn">Music studio not running/);
-  const summary = ctx.nodes.get('fleet-summary').innerHTML;
-  assert.match(summary, /badge warn[^>]*>1 flapping/);
+  // The flapping verdict is in Details now, not a second chip in the scan path.
+  assert.match(ctx.nodes.get(GROUPS).innerHTML, /Flapping:/);
   assert.match(ctx.nodes.get(TABLE).innerHTML, /class="badge warn"[^>]*>Problematic</);
 });
 
@@ -266,7 +266,7 @@ test('"N on slow Ethernet" is yellow, and so is the table status line', async ()
   d.summary.connections = { slow_ethernet: 2, slow_machines: ['a', 'b'], unmeasured: 0, total: 2 };
   const ctx = context(d);
   await ctx.loadFleet();
-  assert.match(ctx.nodes.get('fleet-summary').innerHTML, /class="badge warn"[^>]*>2 on slow Ethernet/);
+  assert.match(ctx.nodes.get('fleet-capacity').innerHTML, /class="badge warn"[^>]*>2 on slow Ethernet/);
   assert.match(ctx.nodes.get('fleet-status').innerHTML, /class="badge warn"[^>]*>2 on slow Ethernet/);
 });
 
@@ -297,37 +297,31 @@ test('a site cause is coloured by its own severity, and a down controller is red
 // A Mac counts once even with two causes; a row shown from a slow site's last report was not
 // measured, so it is said separately and counted as neither healthy nor broken.
 
-test('the header answers how many issues, one count per Mac at its worst', async () => {
-  const ctx = context(payload([
+test('the header counts one status per row, from the same rows it lists', async () => {
+  const d = payload([
     machine({ machine: 'a', label: 'zulu', reachable: false, state: 'offline',
       history: history({ online: false, offline_since: Math.floor(Date.now() / 1000) - 900 }),
       causes: [cause('asleep_or_off', 'bad', 'It is not answering at all')] }),
-    // Two degraded causes, one Mac: one issue.
-    machine({ machine: 'b', label: 'yankee',
-      causes: [cause('slow_link', 'warn', 'Its Ethernet link runs at 100 Mb/s'),
-        cause('studios_down', 'warn', 'Some studios are not running')] }),
-    machine({ machine: 'c', label: 'xray', causes: [cause('on_wifi', 'info', 'It is on Wi-Fi')] }),
+    machine({ machine: 'b', label: 'yankee', version_status: 'behind' }),
+    machine({ machine: 'c', label: 'xray' }),
     machine({ machine: 'd', label: 'alpha' }),
-    // Carried from its site's last answer: not measured now, so neither down nor healthy.
+    // Carried from its site's last answer: not measured now, so neither working nor broken.
     machine({ machine: 'e', label: 'bravo', last_known: true, reachable: null,
-      state_text: 'Last report 12:31', causes: [cause('fine', 'none', 'Nothing wrong reported')] }),
-  ]));
+      state_text: 'Last report 12:31' }),
+  ]);
+  const ctx = context(d);
   await ctx.loadFleet();
-  const summary = ctx.nodes.get('fleet-summary').innerHTML;
-  assert.match(summary, /<b>3<\/b> issues: 1 down · 1 degraded · 1 info/,
-    'a Mac with two causes counts once, at its worst');
-  assert.match(summary, /1 not counted, shown from their last report/,
-    'a row nobody measured is said out loud, never counted either way');
-  assert.doesNotMatch(summary, /2 not counted/, 'the healthy Mac is not carried');
+  assert.equal(ctx.fleetCapacityCount(d, 'notworking'), 2, 'offline + behind on version');
+  assert.equal(ctx.fleetCapacityCount(d, 'offline'), 1);
+  assert.equal(ctx.fleetCapacityCount(d, 'behind'), 1);
+  assert.equal(ctx.fleetCapacityCount(d, 'working'), 2);
+  assert.equal(ctx.fleetCapacityCount(d, 'notchecked'), 1);
+  assert.match(ctx.nodes.get('fleet-capacity').innerHTML, /class="fleet-lead-number">2</);
 });
 
-test('issues sort worst first by default, sites with the same rule', async () => {
+test('the default order puts Not working first, then Not checked, then Working', async () => {
   const d = payload([
-    machine({ machine: 'a', label: 'zulu', reachable: false, state: 'offline',
-      causes: [cause('asleep_or_off', 'bad', 'It is not answering at all')] }),
-    machine({ machine: 'b', label: 'yankee',
-      causes: [cause('slow_link', 'warn', 'Its Ethernet link runs at 100 Mb/s')] }),
-    machine({ machine: 'c', label: 'xray', causes: [cause('on_wifi', 'info', 'It is on Wi-Fi')] }),
+    machine({ machine: 'a', label: 'zulu', reachable: false, state: 'offline' }),
     machine({ machine: 'd', label: 'alpha' }),
     machine({ machine: 'e', label: 'bravo', last_known: true, reachable: null }),
   ], [
@@ -338,51 +332,51 @@ test('issues sort worst first by default, sites with the same rule', async () =>
   const ctx = context(d);
   await ctx.loadFleet();
   const order = Array.from(ctx.fleetVisible(ctx.fleetItems(d)), item => String(item.label));
-  assert.deepEqual(order, ['A dark room', 'zulu', 'yankee', 'xray', 'A quiet room', 'alpha', 'bravo'],
-    'down, then degraded, then info, then fine; a row nobody measured sorts last');
+  assert.deepEqual(order, ['zulu', 'A dark room', 'bravo', 'A quiet room', 'alpha'],
+    'not working (offline, then not answering), then not checked, then working');
   // The same order is what is drawn, and the visible control is what chooses it.
   const body = ctx.nodes.get('fleet-body').innerHTML;
-  assert.ok(body.indexOf('A dark room') < body.indexOf('zulu')
-    && body.indexOf('zulu') < body.indexOf('yankee'), 'the cards follow the same order');
-  assert.match(ctx.nodes.get('fleet-sort').innerHTML, /Issues \(worst first\)/,
+  assert.ok(body.indexOf('zulu') < body.indexOf('alpha'), 'the cards follow the same order');
+  assert.match(ctx.nodes.get('fleet-sort').innerHTML, /Not working first/,
     'the sort is a visible control, not an unreachable function');
 });
 
-test('the Show dropdown gains Down, Degraded and Has any issue, and each filters', async () => {
+test('the Show dropdown offers the same buckets as the header, and each filters', async () => {
   const d = payload([
-    machine({ machine: 'a', label: 'zulu', reachable: false, state: 'offline',
-      causes: [cause('asleep_or_off', 'bad', 'It is not answering at all')] }),
-    machine({ machine: 'b', label: 'yankee',
-      causes: [cause('slow_link', 'warn', 'Its Ethernet link runs at 100 Mb/s')] }),
-    machine({ machine: 'c', label: 'xray', causes: [cause('on_wifi', 'info', 'It is on Wi-Fi')] }),
+    machine({ machine: 'a', label: 'zulu', reachable: false, state: 'offline' }),
+    machine({ machine: 'b', label: 'yankee', version_status: 'behind' }),
+    machine({ machine: 'c', label: 'xray', workstation: { enabled: true } }),
     machine({ machine: 'd', label: 'alpha' }),
   ]);
   const ctx = context(d);
   await ctx.loadFleet();
   const options = ctx.nodes.get('fleet-filter').innerHTML;
-  for (const title of ['Down', 'Degraded', 'Has any issue']) assert.match(options, new RegExp(`>${title}<`));
+  for (const title of ['Working', 'Not working', 'Offline', 'Behind on version', 'Lite mode']) {
+    assert.match(options, new RegExp(`>${title}<`));
+  }
   const shown = () => ctx.nodes.get('fleet-body').innerHTML;
-  ctx.fleetSetFilter('down');
+  ctx.fleetSetFilter('offline');
   assert.match(shown(), /zulu/);
   assert.doesNotMatch(shown(), /yankee|xray|alpha/);
-  ctx.fleetSetFilter('degraded');
+  ctx.fleetSetFilter('behind');
   assert.match(shown(), /yankee/);
   assert.doesNotMatch(shown(), /zulu|xray|alpha/);
-  ctx.fleetSetFilter('issues');
-  assert.match(shown(), /zulu/);
-  assert.match(shown(), /yankee/);
+  ctx.fleetSetFilter('lite');
   assert.match(shown(), /xray/);
-  assert.doesNotMatch(shown(), /alpha/);
+  assert.doesNotMatch(shown(), /zulu|yankee|alpha/);
+  ctx.fleetSetFilter('working');
+  assert.match(shown(), /alpha/);
+  assert.match(shown(), /xray/);   // in Lite Mode, and still working
+  assert.doesNotMatch(shown(), /zulu|yankee/);
 });
 
-test('the headline keeps Macs and workers apart, and says when a Mac is two rows', async () => {
+test('the line under the list keeps the capacity figures and the distinct-Mac note', async () => {
   const d = payload([machine()]);
   Object.assign(d.summary, { machines: 47, machines_online: 35, machines_distinct: 43,
     machines_shared_across_locations: 4, workers_total: 364, workers_ready: 246 });
   const ctx = context(d);
   await ctx.loadFleet();
   const summary = ctx.nodes.get('fleet-summary').innerHTML;
-  assert.match(summary, /<b>35<\/b> of 47 Macs online/);
   assert.match(summary, /<b>246<\/b> of 364 workers ready/);
   assert.match(summary, /43 distinct Macs · 4 rows on a second location/);
 });

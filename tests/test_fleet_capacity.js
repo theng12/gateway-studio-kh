@@ -1,9 +1,8 @@
-// Fleet: one capacity line above the panes, in the owner's words and order, each number a filter.
+// Fleet: one header in the owner's own words, each number a filter on the same list.
 //
-// Owner, 2026-11-18: *"how many machines are generating? which ones are they and which ones
-// aren't … i need a simple summary of it in the Gateway UI on the web."* The numbers below are the
-// live fleet read from that day; every count comes from the same payload the tables draw, and a
-// click must filter the table to those rows and say how many it is showing.
+// Owner, 2026-12-02: *"i just need simple sorting. working and not working. and versions behind,
+// offline, lite mode."* The header is those buckets, counted from the same rows the Groups list
+// draws, so a chip's number is exactly what pressing it shows.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -29,12 +28,12 @@ function element(extra = {}) {
     hidden: true, appendChild() {}, replaceChildren() {}, remove() {}, insertAdjacentHTML() {},
     addEventListener() {}, ...extra };
 }
-const IDS = ['fleet-filter', 'fleet-location', 'fleet-search', 'fleet-status', 'fleet-warnings',
-  'fleet-machines-wrap', 'fleet-active-filters', 'fleet-facet-state', 'fleet-facet-issues',
-  'fleet-facet-version', 'fleet-facet-network', 'fleet-filters', 'fleet-show-wrap',
-  'fleet-machine-filters', 'fleet-filter-count', 'fleet-threshold-note', 'fleet-warning-settings',
-  'fleet-tabs', 'fleet-drops', 'fleet-capacity', 'fleet-locations-wrap', 'fleet-locations-status',
-  'fleet-issues'];
+const IDS = ['fleet-filter', 'fleet-sort', 'fleet-location', 'fleet-search', 'fleet-status',
+  'fleet-warnings', 'fleet-body', 'fleet-summary', 'fleet-machines-wrap', 'fleet-active-filters',
+  'fleet-facet-state', 'fleet-facet-issues', 'fleet-facet-version', 'fleet-facet-network',
+  'fleet-filters', 'fleet-show-wrap', 'fleet-machine-filters', 'fleet-filter-count',
+  'fleet-threshold-note', 'fleet-warning-settings', 'fleet-tabs', 'fleet-drops', 'fleet-capacity',
+  'fleet-locations-wrap', 'fleet-locations-status', 'fleet-issues'];
 
 function harness(payload) {
   const nodes = new Map(IDS.map(id => [id, element()]));
@@ -61,74 +60,81 @@ function machine(state, overrides = {}) {
     history: { observed: true, drops_day: 0, problematic: false }, causes: [], ...overrides };
 }
 
-const SUMMARY = { locations: 20, locations_up: 11, pulse: {
-  working: 20, ready: 2, long_idle: 2, needs_attention: 4, just_finished: 1, offline: 13 } };
 const PAYLOAD = {
-  machines: [machine('working'), machine('working'), machine('ready'), machine('offline')],
+  machines: [machine('working'), machine('working'), machine('ready'), machine('offline',
+    { reachable: false })],
   locations: [
     { id: 'up', label: 'Up', reachable: true },
     { id: 'down1', label: 'Down one', reachable: false },
     { id: 'down2', label: 'Down two', reachable: false },
   ],
-  summary: SUMMARY,
+  summary: {},
 };
 
-test('the line reads in the owner’s order and words, and counts what the read says', () => {
+test('the header counts the list in the owner’s words, and nothing else', () => {
   const { ctx, nodes } = harness(PAYLOAD);
   ctx.__setPayload(PAYLOAD);
   vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
-  const text = nodes.get('fleet-capacity').innerHTML;
-  const order = ['20 generating', '2 ready', '2 idle', '4 need attention', '1 just finished', '13 offline'];
-  const at = order.map(fragment => text.indexOf(fragment));
-  assert.ok(at.every(index => index >= 0), 'every count is drawn');
-  assert.deepEqual([...at].sort((a, b) => a - b), at, 'the counts keep the owner’s order');
-  assert.match(text, /9 sites not answering/, 'sites = locations minus those that answered');
+  const html = nodes.get('fleet-capacity').innerHTML;
+  // Four machines and three sites are rows. 4 working (3 Macs + the site that answers),
+  // 3 not working (1 offline Mac + 2 sites that did not answer).
+  assert.match(html, /class="fleet-lead-number">3</);
+  assert.match(html, /not working/);
+  assert.match(html, />4 working</);
+  assert.match(html, />1 offline</);
+  assert.match(html, />2 not answering</);
+  assert.match(html, />0 behind on version</);
+  assert.match(html, />0 lite mode</);
+  assert.match(html, />0 not checked</);
 });
 
-test('an unknown state is shown when there is one, and never invented when there is not', () => {
-  const { ctx, nodes } = harness(PAYLOAD);
-  ctx.__setPayload(PAYLOAD);
-  vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
-  assert.doesNotMatch(nodes.get('fleet-capacity').innerHTML, /unknown/);
-  const withUnknown = { ...PAYLOAD, summary: { ...SUMMARY, pulse: { ...SUMMARY.pulse, unknown: 3 } } };
-  ctx.__setPayload(withUnknown);
-  vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
-  assert.match(nodes.get('fleet-capacity').innerHTML, /3 unknown/);
+test('a machine behind on version reads differently from an offline one', () => {
+  const { ctx } = harness(PAYLOAD);
+  const behind = { ...PAYLOAD, machines: [
+    machine('ready', { machine: 'behind1', label: 'behind1', version_status: 'behind' }),
+    machine('offline', { machine: 'gone1', label: 'gone1', reachable: false }),
+  ], locations: [] };
+  ctx.__setPayload(behind);
+  assert.equal(vm.runInContext("fleetBucket({kind:'machine', row: lastFleetPayload.machines[0]}).why", ctx),
+    'Behind on version');
+  assert.equal(vm.runInContext("fleetBucket({kind:'machine', row: lastFleetPayload.machines[1]}).why", ctx),
+    'Offline');
+  const groups = vm.runInContext("fleetItems(lastFleetPayload).map(fleetGroupRow).join('')", ctx);
+  assert.match(groups, /Behind on version/);
+  assert.match(groups, /Offline/);
 });
 
-test('clicking a number filters the Machines table and says how many it shows', () => {
+test('a chip filters the Groups list to exactly the rows it counted', () => {
   const { ctx } = harness(PAYLOAD);
   ctx.__setPayload(PAYLOAD);
-  vm.runInContext("fleetCapacityFilter('working')", ctx);
-  assert.equal(vm.runInContext('fleetTab', ctx), 'machines', 'it opens the table the rows live in');
-  assert.deepEqual([...vm.runInContext('[...fleetFacetState]', ctx)], ['Working'],
-    'the state facet is the filter, so the existing chips and Reset work on it');
-  assert.equal(vm.runInContext('fleetMachineRowsFor(lastFleetPayload).length', ctx), 2,
-    'the table shows only the generating Macs');
-  vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
-  assert.match(vm.runInContext("document.getElementById('fleet-capacity').innerHTML", ctx),
-    /Showing 20 generating/);
+  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'offline')", ctx), 1);
+  vm.runInContext("fleetPickStatus('offline')", ctx);
+  assert.equal(vm.runInContext('fleetTab', ctx), 'groups');
+  assert.equal(vm.runInContext('fleetFilter', ctx), 'offline');
+  assert.equal(vm.runInContext('fleetVisible(fleetItems(lastFleetPayload)).length', ctx), 1);
+  // Pressing the same chip again shows everything.
+  vm.runInContext("fleetPickStatus('offline')", ctx);
+  assert.equal(vm.runInContext('fleetFilter', ctx), 'all');
+  assert.equal(vm.runInContext('fleetVisible(fleetItems(lastFleetPayload)).length', ctx), 7);
 });
 
-test('clicking the site number opens Locations filtered to the sites that did not answer', () => {
+test('a site that does not answer is its own slice, not "offline"', () => {
   const { ctx } = harness(PAYLOAD);
   ctx.__setPayload(PAYLOAD);
-  vm.runInContext("fleetCapacityFilter('sites')", ctx);
-  assert.equal(vm.runInContext('fleetTab', ctx), 'locations');
-  assert.equal(vm.runInContext('fleetSitesDownOnly', ctx), true);
-  assert.deepEqual([...vm.runInContext('fleetLocationRowsFor(lastFleetPayload).map(L => L.id)', ctx)],
-    ['down1', 'down2']);
+  vm.runInContext("fleetPickStatus('notanswering')", ctx);
+  const rows = vm.runInContext('fleetVisible(fleetItems(lastFleetPayload))', ctx);
+  assert.deepEqual([...rows.map(item => item.row.label)], ['Down one', 'Down two']);
 });
 
-test('Show all clears the capacity filter and its facet, and Reset filters clears it too', () => {
+test('the default order puts Not working first, then Not checked, then Working', () => {
   const { ctx } = harness(PAYLOAD);
-  ctx.__setPayload(PAYLOAD);
-  vm.runInContext("fleetCapacityFilter('working')", ctx);
-  vm.runInContext('fleetCapacityClear()', ctx);
-  assert.equal(vm.runInContext('fleetCapacityPick', ctx), null);
-  assert.equal(vm.runInContext('fleetFacetState.size', ctx), 0);
-  vm.runInContext("fleetCapacityFilter('sites')", ctx);
-  vm.runInContext('fleetClearFacets()', ctx);
-  assert.equal(vm.runInContext('fleetSitesDownOnly', ctx), false);
-  assert.equal(vm.runInContext('fleetCapacityPick', ctx), null);
+  const order = { ...PAYLOAD, machines: [
+    machine('ready', { machine: 'fine', label: 'fine' }),
+    machine('offline', { machine: 'gone', label: 'gone', reachable: false }),
+    machine('ready', { machine: 'stale', label: 'stale', last_known: true }),
+  ], locations: [] };
+  ctx.__setPayload(order);
+  const labels = vm.runInContext(
+    'fleetVisible(fleetItems(lastFleetPayload)).map(item => item.row.label)', ctx);
+  assert.deepEqual([...labels], ['gone', 'stale', 'fine']);
 });

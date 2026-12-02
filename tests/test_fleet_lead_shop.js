@@ -70,24 +70,14 @@ const PAYLOAD = {
     pulse: { working: 4, ready: 0, long_idle: 0, needs_attention: 0, just_finished: 0, offline: 0 } },
 };
 
-test('the lead leads with the running count, the split, and per-location failures', () => {
+test('the header leads with Not working, then the same buckets as chips', () => {
   const { ctx, nodes } = harness(PAYLOAD);
   ctx.__setPayload(PAYLOAD);
   vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
   const html = nodes.get('fleet-capacity').innerHTML;
-  assert.match(html, /class="fleet-lead-number">2</, 'Shops is hidden by default, so the two Main Macs count');
-  assert.match(html, /running now/);
-  assert.match(html, /generating/);
-  const failing = harness({ ...PAYLOAD, machines: [
-    machine({ machine: 'x1', label: 'x1', state: 'offline', reachable: false }),
-    machine({ machine: 's1', label: 's1', location: 'Shops', location_id: 'shops' })],
-    locations: [{ id: 'main', label: 'Main', reachable: true }, { id: 'shops', label: 'Shops' }] });
-  failing.ctx.__setPayload({ ...PAYLOAD, machines: [
-    machine({ machine: 'x1', label: 'x1', state: 'offline', reachable: false }),
-    machine({ machine: 's1', label: 's1', location: 'Shops', location_id: 'shops' })],
-    locations: [{ id: 'main', label: 'Main', reachable: true }, { id: 'shops', label: 'Shops' }] });
-  vm.runInContext('renderFleetCapacity(lastFleetPayload)', failing.ctx);
-  assert.match(failing.nodes.get('fleet-capacity').innerHTML, /Main — 1 offline/);
+  assert.match(html, /class="fleet-lead-number">0</);   // every visible row is working
+  assert.match(html, /not working/);
+  assert.match(html, />4 working</);                    // two Main Macs + the two site rows
 });
 
 test('Shops is hidden by default, the switch shows it, and the line says how many', () => {
@@ -97,12 +87,12 @@ test('Shops is hidden by default, the switch shows it, and the line says how man
   assert.match(nodes.get('fleet-capacity').innerHTML, /2 machines from Shops hidden/);
   assert.deepEqual([...vm.runInContext('fleetMachineRowsFor(lastFleetPayload).map(m => m.machine)', ctx)],
     ['m1', 'm2'], 'only Main is in the table');
-  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 2,
-    'the headline agrees with the table');
+  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 4,
+    'the header agrees with the rows: two Macs and the two site rows');
   vm.runInContext("fleetToggleLocationHidden('shops')", ctx);
   assert.equal(vm.runInContext('fleetMachineRowsFor(lastFleetPayload).length', ctx), 4,
     'the switch shows them again');
-  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 4);
+  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 6);
 });
 
 test('choosing a hidden location in the Location filter still shows its Macs', () => {

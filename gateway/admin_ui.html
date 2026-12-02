@@ -530,6 +530,12 @@
   /* The two Fleet tables share the box instead of running past its edge: fixed widths, content
      wraps inside its own cell. At 768 they still scroll in their box (min-width). */
   #fleet-machines-wrap .ftable, #fleet-locations-wrap .ftable { table-layout: fixed; width: 100%; }
+  /* The Groups list is three columns now: the name, one status, the actions. It needs no
+     horizontal scroll and no 1020px floor. */
+  #fleet-body .ftable { min-width: 0; table-layout: fixed; width: 100%; }
+  #fleet-body .ftable th:nth-child(1) { width: 58%; }
+  #fleet-body .ftable th:nth-child(2) { width: 24%; }
+  #fleet-body .ftable th:nth-child(3) { width: 18%; text-align: right; }
   .fleet-pane .ftable td { overflow: hidden; }
   /* Below the desktop widths the table already scrolls in its box, so let the columns size
      to their content: a chip or a date is never clipped mid-word at 768. */
@@ -678,12 +684,14 @@
     .ftable td { border: 0; display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: var(--s8);
       padding: 2px var(--s8); align-items: start; }
     .ftable td > div { min-width: 0; }
-    .ftable .badge { width: fit-content; }
+    .ftable .badge { width: fit-content; max-width: 100%; white-space: normal; }
     .ftable td::before { content: attr(data-label); font-size: 11px; font-weight: 600; color: var(--dim); }
     .ftable td.nowrap, .ftable td .ft-sub.nowrap,
     .ftable td.ft-lead .ft-sub { white-space: normal; }
     .ftable td.ft-lead { display: block; padding-bottom: var(--s4); }
     .ftable td.ft-lead::before { content: none; }
+    /* The stacked rule above turns every row into a block; a closed Details row must stay closed. */
+    .ftable tr[hidden] { display: none; }
   }
   @media (max-width: 760px) {
     .shell { display: block; }
@@ -7272,11 +7280,10 @@ const FLEET_STATES = {
 let fleetFilter = 'all';    // all | offline | down | degraded | issues | problematic
 let fleetLocation = 'all';  // a location id, or all
 let fleetQuery = '';
-// The page-wide order: **Issues (worst first) is the default** — the owner, 2026-10-30:
-// *"how many issues are there? and also why can't i sort by the issues?"* — because the page is
-// sorted worst-first without being asked, which is the order someone fixing Macs wants. It orders
-// Groups, Locations and the Machines table alike; a Machines column header takes over that table.
-let fleetSort = 'issues';   // issues | offline | problematic | site | lastseen | drops | name
+// The page-wide order: **Not working first is the default** — the list the owner needs is the one
+// that needs fixing. It orders Groups, Locations and the Machines table alike; a Machines column
+// header takes over that table.
+let fleetSort = 'status';   // status | site | lastseen | drops | name
 let fleetTab = 'groups';    // groups | locations | machines | models | jobs
 // **One view per tab, remembered per tab.** The owner, 2026-11-13: machines showed a metric
 // strip and a card wall, models duplicate rows above a table. A tab draws exactly one of its
@@ -7324,14 +7331,13 @@ let fleetOrphanSupersededStop = false;
 // What the Hub said for a batch we just asked to stop, kept across the 15 s redraw so the answer
 // does not vanish under the person reading it. "Signalled" is not "stopped".
 let fleetOrphanAnswers = {};
-const FLEET_FILTERS = [['all', 'All machines'], ['offline', 'Offline now'],
-  ['down', 'Down'], ['degraded', 'Degraded'], ['issues', 'Has any issue'],
-  ['problematic', 'Flapping']];
+const FLEET_FILTERS = [['all', 'All'], ['notworking', 'Not working'], ['working', 'Working'],
+  ['offline', 'Offline'], ['notanswering', 'Not answering'],
+  ['behind', 'Behind on version'], ['lite', 'Lite mode'], ['notchecked', 'Not checked']];
 // The page's orders. One visible control, because `fleetSetSort` existed and nothing
 // rendered it — the owner could not reach the sort at all (2026-10-30).
-const FLEET_SORTS = [['issues', 'Issues (worst first)'], ['offline', 'Offline first'],
-  ['problematic', 'Most flapping'], ['site', 'Site'], ['lastseen', 'Longest unseen'],
-  ['drops', 'Most drops'], ['name', 'Name']];
+const FLEET_SORTS = [['status', 'Not working first'], ['site', 'Site'],
+  ['lastseen', 'Longest unseen'], ['drops', 'Most drops'], ['name', 'Name']];
 const FLEET_TABS = [['groups', 'Groups'], ['locations', 'Locations'], ['machines', 'Machines'],
   ['models', 'Models'], ['jobs', 'Jobs'], ['trash', 'Trash']];
 const FLEET_STATE_WORDS = { working: 'Working', ready: 'Ready', long_idle: 'Idle',
@@ -7418,7 +7424,7 @@ function fleetItemHasIssue(item) {
 function fleetRowMatchesFilter(kind, row) {
   if (fleetFilter === 'all') return true;
   const item = { kind, row };
-  if (fleetFilter === 'offline') return fleetOfflineNow(item);
+  if (FLEET_BUCKET_FILTERS.includes(fleetFilter)) return fleetBucketMatches(item, fleetFilter);
   if (fleetFilter === 'problematic') return !!(row.history && row.history.problematic === true);
   const severity = fleetItemSeverity(item);
   if (fleetFilter === 'down') return severity === 'bad';
@@ -7521,9 +7527,17 @@ function fleetOrder(items) {
         return fleetDrops(b) - fleetDrops(a) || byName(a, b);
       case 'name':
         return byName(a, b);
-      default: { // offline first
-        const oa = fleetOfflineNow(a) ? 0 : 1, ob = fleetOfflineNow(b) ? 0 : 1;
-        return oa - ob || byName(a, b);
+      default: { // Not working first, then not checked, then working
+        const rank = item => {
+          const bucket = fleetBucket(item);
+          if (bucket.key === 'notworking') {
+            const why = ['Offline', 'Not answering', 'Credential refused', 'Paused',
+              'Problem', 'Behind on version', 'Lite mode'].indexOf(bucket.why || '');
+            return why < 0 ? 9 : why;
+          }
+          return bucket.key === 'notchecked' ? 20 : 30;
+        };
+        return rank(a) - rank(b) || byName(a, b);
       }
     }
   });
@@ -7640,16 +7654,14 @@ function fleetMac(m) {
   if (m.last_known === true) {
     return `<div class="fleet-mac fleet-last-known">
       <div class="row"><span class="name" title="${esc(m.label || m.machine)}">${esc(m.label || m.machine)}</span>
-        <span class="badge">${esc(m.state_text || 'Last report')}</span></div>
+        <span class="badge">Not checked</span></div>
       <div class="hint">${esc([m.location ? 'Site: ' + m.location : '',
-        'shown from its last answer', 'not counted as online — its site did not answer this read']
+        m.state_text || 'shown from its last answer',
+        'not counted as online — its site did not answer this read']
         .filter(Boolean).join(' · '))}</div>
     </div>`;
   }
-  const word = typeof fleetStateLabel === 'function'
-    ? fleetStateLabel(m) : (FLEET_STATES[m.state] || ['', m.state || (m.reachable ? 'Online' : 'Offline')])[1];
-  const cls = typeof fleetBadgeHealth === 'function'
-    ? fleetBadgeHealth(m) : (FLEET_STATES[m.state] || ['', ''])[0];
+  const bucket = fleetBucket({ kind: 'machine', row: m });
   const cur = m.current || null;
   const doing = cur ? [cur.studio, String(cur.model || '').split('/').pop(), cur.started_at ? 'started ' + ago(cur.started_at) : '']
     .filter(Boolean).join(' · ') : '';
@@ -7683,9 +7695,7 @@ function fleetMac(m) {
   const detailOpen = fleetOpenDetails.has(detailKey);
   return `<div class="fleet-mac" data-fleet-card="${esc(detailKey)}">
     <div class="fleet-card-head">
-      <div class="fleet-card-title"><span class="name">${esc(m.label || m.machine)}</span><span class="badge ${cls}">${esc(word)}</span>${
-      m.history && m.history.problematic === true
-        ? `<span class="badge warn" title="${esc(m.history.problematic_basis || '')}">Problematic</span>` : ''}</div>
+      <div class="fleet-card-title"><span class="name">${esc(m.label || m.machine)}</span><span class="badge ${bucket.health}">${esc(fleetBucketWord(bucket))}</span></div>
       <div class="fleet-card-actions">
         <button class="sm primary" type="button" data-open-kind="machine" data-open-id="${esc(m.machine || '')}"
           data-open-label="${esc(m.label || m.machine || '')}" onclick="fleetOpenFromButton(this)">Open</button>
@@ -7697,12 +7707,14 @@ function fleetMac(m) {
       </div>
     </div>
     ${doing ? `<div class="cat">${esc(doing)}</div>` : ''}
-    ${m.attention && m.attention_source !== 'last_known' ? `<div class="msg warn">${esc(m.attention)}${m.attention_measured_at ? ` <span class="hint">· measured ${new Date(m.attention_measured_at * 1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>` : ''}</div>` : ''}
-    ${m.attention_source === 'last_known' ? `<div class="hint">Not checked in since ${new Date((m.attention_measured_at || 0) * 1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</div>` : ''}
-    ${offlineSince}
-    ${conn && conn.slow ? `<div class="msg warn">Slow link — check cable/port (${esc(connText)})</div>` : ''}
-    ${fleetCause({ kind: 'machine', row: m })}
     <div class="fleet-mac-detail" ${detailOpen ? '' : 'hidden'}>
+      ${m.attention && m.attention_source !== 'last_known' ? `<div class="msg warn">${esc(m.attention)}${m.attention_measured_at ? ` <span class="hint">· measured ${new Date(m.attention_measured_at * 1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>` : ''}</div>` : ''}
+      ${m.attention_source === 'last_known' ? `<div class="hint">Not checked in since ${new Date((m.attention_measured_at || 0) * 1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</div>` : ''}
+      ${offlineSince}
+      ${conn && conn.slow ? `<div class="msg warn">Slow link — check cable/port (${esc(connText)})</div>` : ''}
+      ${fleetCause({ kind: 'machine', row: m })}
+      ${m.history && m.history.problematic === true
+        ? `<div class="ft-sub" title="${esc(m.history.problematic_basis || '')}">Flapping: ${esc(fleetHistoryLine({ kind: 'machine', row: m }))}</div>` : ''}
       <div class="row hint" style="gap:8px;align-items:center">${fleetStrip(history)}<span>${esc(fleetHistoryLine({ kind: 'machine', row: m }))}</span></div>
       <div class="hint" title="${esc(connTitle)}">${esc([`Network: ${connText}`, ...facts].join(' · '))}</div>
     </div>
@@ -7712,11 +7724,11 @@ function fleetMac(m) {
 function fleetSite(L) {
   const online = L.reachable === true;
   const heard = L.reachable === false ? fleetSiteLastHeard(L) : null;
+  const bucket = fleetBucket({ kind: 'site', row: L });
   // "Not answering" and a warning colour: the Macs behind it were not checked, not seen broken.
-  const badge = online ? '<span class="badge ok">Online</span>'
-    : L.reachable === false
-      ? `<span class="badge warn" title="${esc(`${fleetSiteCauseWord(L)}${heard ? ` · last heard ${heard}` : ' · never heard from'}`)}">Not answering</span>`
-      : '<span class="badge">Not read</span>';
+  const badge = `<span class="badge ${bucket.health}"
+    title="${esc(`${fleetSiteCauseWord(L)}${heard ? ` · last heard ${heard}` : ' · never heard from'}`)}">${
+    esc(fleetBucketWord(bucket))}</span>`;
   const macs = fleetMachineRows.filter(m => m.location_id === L.id);
   // A row kept from this site's last answer is a member, not a faulty Mac: saying "0 offline"
   // beside it is honest, and the count says which of them were not measured this read.
@@ -7726,9 +7738,7 @@ function fleetSite(L) {
   const detailOpen = fleetOpenDetails.has(detailKey);
   return `<div class="fleet-mac" data-fleet-card="${esc(detailKey)}">
     <div class="fleet-card-head">
-      <div class="fleet-card-title"><span class="name" title="${esc(L.label || L.id)}">${esc(L.label || L.id)}</span><span class="badge">Site</span>${badge}${
-      L.history && L.history.problematic === true
-        ? `<span class="badge warn" title="${esc(L.history.problematic_basis || '')}">Problematic</span>` : ''}</div>
+      <div class="fleet-card-title"><span class="name" title="${esc(L.label || L.id)}">${esc(L.label || L.id)}</span><span class="badge">Site</span>${badge}</div>
       <div class="fleet-card-actions">
         <button class="sm primary" type="button" data-open-kind="site" data-open-id="${esc(L.id || '')}" onclick="fleetOpenFromButton(this)">Open</button>
         <span class="overflow"><button class="sm" type="button" aria-haspopup="true" aria-expanded="false"
@@ -7739,11 +7749,13 @@ function fleetSite(L) {
           </div></span>
       </div>
     </div>
-    ${L.reachable === false
-      ? `<div class="msg warn">${esc(`${fleetSiteCauseWord(L)}${heard ? ` · last heard ${heard}` : ' · never heard from'}`)}</div>`
-      : L.error ? `<div class="msg bad">${esc(L.error)}</div>` : ''}
-    ${fleetCause({ kind: 'site', row: L })}
     <div class="fleet-mac-detail" ${detailOpen ? '' : 'hidden'}>
+      ${L.reachable === false
+        ? `<div class="msg warn">${esc(`${fleetSiteCauseWord(L)}${heard ? ` · last heard ${heard}` : ' · never heard from'}`)}</div>`
+        : L.error ? `<div class="msg bad">${esc(L.error)}</div>` : ''}
+      ${fleetCause({ kind: 'site', row: L })}
+      ${L.history && L.history.problematic === true
+        ? `<div class="ft-sub" title="${esc(L.history.problematic_basis || '')}">Flapping: ${esc(fleetHistoryLine({ kind: 'site', row: L }))}</div>` : ''}
       <div class="row hint" style="gap:8px;align-items:center">${fleetStrip(L.history)}<span>${esc(fleetHistoryLine({ kind: 'site', row: L }))}</span></div>
       ${L.reachable === false && L.error ? `<div class="hint">${esc(L.error)}</div>` : ''}
       <div class="hint">${esc([`${macs.length} Mac${macs.length === 1 ? '' : 's'}${
@@ -7840,6 +7852,66 @@ function fleetOfflineMachine(m) {
 function fleetIsNode(m) {
   return m.node_state != null || m.node_role != null || m.node_address != null
     || m.node_detail != null || m.node_last_seen_at != null;
+}
+
+// ---- One status a row -------------------------------------------------------
+//
+// The owner, 2026-12-02: *"i just need simple sorting. working and not working. and versions
+// behind, offline, lite mode."* One word per row; the header chips and the filters read the same
+// word, so the number above the list is always the number of rows the filter shows.
+//
+// A row carried from a slow site's last answer is **not checked**: its site did not answer this
+// read, so nothing about it is known now — never "working", never "offline".
+function fleetBucket(item) {
+  const row = item.row || {};
+  if (row.last_known === true) return { key: 'notchecked', word: 'Not checked', health: '' };
+  if (item.kind === 'site') {
+    if (row.paused_at != null) return { key: 'notworking', why: 'Paused', word: 'Not working', health: 'bad' };
+    if (row.reachable === false) return { key: 'notworking', why: 'Not answering', word: 'Not working', health: 'bad' };
+    return { key: 'working', word: 'Working', health: 'ok' };
+  }
+  const state = String(row.state || '').toLowerCase();
+  const node = String(row.node_state || '').toLowerCase();
+  if (row.lite_off === true) return { key: 'notworking', why: 'Lite mode', word: 'Not working', health: 'warn' };
+  if (row.node_paused === true) return { key: 'notworking', why: 'Paused', word: 'Not working', health: 'warn' };
+  if (node === 'unauthorized') return { key: 'notworking', why: 'Credential refused', word: 'Not working', health: 'bad' };
+  if (row.reachable === false || state === 'offline')
+    return { key: 'notworking', why: 'Offline', word: 'Not working', health: 'bad' };
+  if (node === 'unreachable' || node === 'no_hub' || row.reach_reason)
+    return { key: 'notworking', why: 'Not answering', word: 'Not working', health: 'bad' };
+  if (state === 'needs_attention')
+    return { key: 'notworking', why: 'Problem', word: 'Not working', health: 'warn' };
+  if (String(row.version_status || '').toLowerCase() === 'behind')
+    return { key: 'notworking', why: 'Behind on version', word: 'Not working', health: 'warn' };
+  return { key: 'working', word: 'Working', health: 'ok' };
+}
+
+// Lite Mode is its own slice, not a fault: a Mac can be working and in Lite Mode.
+function fleetInLiteMode(item) {
+  if (item.kind === 'site' || (item.row || {}).last_known === true) return false;
+  const row = item.row || {};
+  return row.lite_off === true || !!(row.workstation && row.workstation.enabled === true);
+}
+
+function fleetBucketWord(bucket) {
+  return bucket.key === 'notworking' && bucket.why ? `Not working — ${bucket.why}` : bucket.word;
+}
+
+// The slices the header chips and the Show menu both name.
+const FLEET_BUCKET_FILTERS = ['working', 'notworking', 'offline', 'notanswering', 'behind', 'lite', 'notchecked'];
+
+function fleetBucketMatches(item, filter) {
+  const bucket = fleetBucket(item);
+  switch (filter) {
+    case 'working': return bucket.key === 'working';
+    case 'notworking': return bucket.key === 'notworking';
+    case 'notchecked': return bucket.key === 'notchecked';
+    case 'offline': return bucket.why === 'Offline';
+    case 'notanswering': return bucket.why === 'Not answering';
+    case 'behind': return bucket.why === 'Behind on version';
+    case 'lite': return fleetInLiteMode(item);
+    default: return true;
+  }
 }
 
 // The state word on a badge: Title Case, and a refused credential is not "offline" — a
@@ -10457,35 +10529,28 @@ function fleetLocationRowsFor(d) {
     locationSort.ascending));
 }
 
-// ---- Capacity: one line above every pane -----------------------------------
+// ---- The one header: the same words as each row -----------------------------
 //
-// The owner, 2026-11-18: *"how many machines are generating? which ones are they and which ones
-// aren't … i need a simple summary of it in the Gateway UI on the web."* Every number comes from
-// the same read the tables draw (`summary.pulse` for machine states, `locations` minus
-// `locations_up` for sites that did not answer); a click filters the table to those rows and says
-// how many it is showing. Nothing is computed that the Gateway does not already publish.
-const FLEET_CAPACITY = [
-  ['working', 'generating'], ['ready', 'ready'], ['long_idle', 'idle'],
-  ['needs_attention', 'need attention'], ['just_finished', 'just finished'], ['offline', 'offline'],
+// Owner, 2026-12-02: *"i just need simple sorting. working and not working. and versions
+// behind, offline, lite mode."* The header is those buckets, each one a button, counted from the
+// same rows the Groups list draws — so a chip's number is the number of rows its filter shows.
+const FLEET_BUCKET_CHIPS = [
+  ['working', 'Working'], ['notworking', 'Not working'], ['offline', 'Offline'],
+  ['notanswering', 'Not answering'], ['behind', 'Behind on version'],
+  ['lite', 'Lite mode'], ['notchecked', 'Not checked'],
 ];
-const FLEET_CAPACITY_WORDS = { unknown: 'unknown', sites: 'sites not answering' };
-let fleetCapacityPick = null;    // { key } while one capacity number filters the tables
-let fleetSitesDownOnly = false;  // the "sites not reporting" number is a filter too
+let fleetSitesDownOnly = false;  // the Locations tab's "did not answer" switch
+
+// The rows the header counts: what the location filter and the hidden-location switch allow,
+// before any status filter.
+function fleetBaseItems(d) {
+  return fleetItems(d).filter(item => fleetInLocation(item.row) && fleetShowsMachine(item.row));
+}
 
 function fleetCapacityCount(d, key) {
-  const summary = d.summary || {};
-  if (key === 'sites') {
-    if (summary.locations == null || summary.locations_up == null) return null;
-    return Math.max(0, summary.locations - summary.locations_up);
-  }
-  const total = Number((summary.pulse || {})[key] || 0);
-  // **Hidden locations leave the numbers too**, so the headline always equals the table. The
-  // count of what was taken out is shown beside it, never dropped.
-  const hidden = fleetHiddenLocations;
-  if (!hidden || !hidden.size) return total;
-  const removed = (d.machines || []).filter(m => hidden.has(String(m.location_id || ''))
-    && fleetPulseKeyFor(m) === key).length;
-  return Math.max(0, total - removed);
+  const base = fleetBaseItems(d);
+  if (key === 'notworking') return base.filter(item => fleetBucket(item).key === 'notworking').length;
+  return base.filter(item => fleetBucketMatches(item, key)).length;
 }
 
 function fleetPulseKeyFor(machine) {
@@ -10493,105 +10558,51 @@ function fleetPulseKeyFor(machine) {
   return String(machine.state || '').toLowerCase() || (machine.reachable === true ? 'ready' : 'unknown');
 }
 
-function fleetCapacityWord(key) {
-  const pair = FLEET_CAPACITY.find(([k]) => k === key);
-  return pair ? pair[1] : (FLEET_CAPACITY_WORDS[key] || key);
-}
-
-// ---- The lead: what the owner asked to see first ----------------------------
-//
-// His words, 2026-11-18: *"how many Macs are running right now … how many of those, per location,
-// are failing"*, and *"i can't understand anything. can you simplify everything?"* The big
-// number is generating Macs; the split is the same count in parts; the failure list is per
-// location, worst first. Every figure is the same read the tables draw, and a click filters.
-function fleetLocationFailures(d) {
-  const hidden = fleetHiddenLocations || new Set();
-  const by = new Map();
-  for (const m of d.machines || []) {
-    if (hidden.has(String(m.location_id || ''))) continue;
-    const id = String(m.location_id || '');
-    if (!by.has(id)) by.set(id, { label: m.location || id, offline: 0, attention: 0, working: 0 });
-    const entry = by.get(id);
-    if (fleetOfflineMachine(m)) entry.offline += 1;
-    else if (String(m.state || '').toLowerCase() === 'needs_attention') entry.attention += 1;
-    if (String(m.state || '').toLowerCase() === 'working') entry.working += 1;
-  }
-  const sites = new Map((d.locations || []).map(L => [String(L.id || ''), L]));
-  const lines = [];
-  for (const [id, entry] of by) {
-    const site = sites.get(id) || {};
-    const down = site.reachable === false;
-    if (!down && !entry.offline && !entry.attention) continue;
-    const parts = [];
-    if (down) {
-      const since = (site.history && site.history.offline_since) ?? site.unreachable_since ?? null;
-      const span = since ? ' ' + fleetDuration(Math.max(0, Date.now() / 1000 - Number(since))) : '';
-      parts.push(`whole site unreachable${span}`);
-    } else {
-      if (entry.offline) parts.push(`${entry.offline} offline`);
-      if (entry.attention) parts.push(`${entry.attention} ${entry.attention === 1 ? 'needs' : 'need'} attention`);
-      if (!entry.working) parts.push('0 generating');
-    }
-    lines.push({ id, text: `${entry.label} — ${parts.join(', ')}`,
-      weight: (down ? 100 : 0) + entry.offline * 10 + entry.attention });
-  }
-  return lines.sort((a, b) => b.weight - a.weight).slice(0, 6);
-}
-
 function renderFleetCapacity(d) {
   const host = document.getElementById('fleet-capacity');
   if (!host) return;
   fleetHiddenSet(d);
-  const button = (key, text) =>
-    `<button type="button" class="sm" data-capacity="${esc(key)}" aria-pressed="${fleetCapacityPick?.key === key}"
-       onclick="fleetCapacityFilter('${esc(key)}')">${esc(text)}</button>`;
-  const split = FLEET_CAPACITY.map(([key]) =>
-    button(key, `${fleetCapacityCount(d, key)} ${fleetCapacityWord(key)}`)).join('<span class="dim"> · </span>');
-  const unknown = fleetCapacityCount(d, 'unknown');
-  const sites = fleetCapacityCount(d, 'sites');
-  const generating = fleetCapacityCount(d, 'working');
+  const notWorking = fleetCapacityCount(d, 'notworking');
+  const chips = FLEET_BUCKET_CHIPS.map(([key, label]) => {
+    const count = fleetCapacityCount(d, key);
+    return `<button type="button" class="sm" data-capacity="${esc(key)}" aria-pressed="${fleetFilter === key}"
+      onclick="fleetPickStatus('${esc(key)}')">${count} ${esc(label.toLowerCase())}</button>`;
+  }).join('<span class="dim"> · </span>');
   // **What this read did not check.** A site that did not answer contributes no machine rows;
   // before 0.2.280 its Macs left the headline without a word, so a slow fan-out read as a
   // smaller fleet (owner's Fleet, 2026-11-18: 29 online became 8 with three sites timing out).
-  // The number comes from the same read as everything else and is never folded into a state.
   const notChecked = Number((d.summary || {}).machines_not_checked || 0);
   const rosterUnknown = Number((d.summary || {}).sites_roster_unknown || 0);
+  // One fault that looks healthy everywhere else, so it stays named in the header.
+  const slow = (d.summary && d.summary.connections && d.summary.connections.slow_ethernet > 0)
+    ? `<span class="dim"> · </span><span class="badge warn" title="${esc((d.summary.connections.slow_machines || []).join(', '))}">${d.summary.connections.slow_ethernet} on slow Ethernet</span>` : '';
   const notCheckedWhy = (d.locations || []).filter(L => L.reachable === false).map(L => {
     const heard = fleetSiteLastHeard(L);
     const known = (L.node_summary && L.node_summary.total != null) || (L.nodes || []).length;
     return `${L.label || L.id}: ${fleetSiteCauseWord(L)}, ${heard ? `last heard ${heard}` : 'never heard from'}`
       + (known ? '' : ' — its Mac count is unknown');
   }).join('\n');
-  const failures = fleetLocationFailures(d);
   const hiddenCount = fleetHiddenMachines(d);
   const hiddenNames = [...(fleetHiddenLocations || [])].map(id =>
     ((d.locations || []).find(L => String(L.id) === id) || {}).label || id).join(', ');
-  // A hidden Mac that is working is still working: the line beside the numbers says so, so a
-  // total that excludes it can never be read as the whole fleet.
   const hiddenWorking = (d.machines || []).filter(m => fleetLocationHidden(m.location_id)
-    && fleetPulseKeyFor(m) === 'working').length;
+    && fleetBucket({ kind: 'machine', row: m }).key === 'working').length;
   const removed = d.removed || [];
   const removedOlder = Number(d.removed_older || 0);
   host.innerHTML = `<div class="fleet-lead">
     <div class="fleet-lead-now">
-      <span class="fleet-lead-number">${esc(generating)}</span>
-      <span class="fleet-lead-word">running now</span>
+      <span class="fleet-lead-number">${esc(notWorking)}</span>
+      <span class="fleet-lead-word">not working</span>
     </div>
-    <div class="fleet-lead-split">${split}${unknown
-      ? `<span class="dim"> · </span>${button('unknown', `${unknown} unknown`)}` : ''}${notChecked || rosterUnknown
+    <div class="fleet-lead-split">${chips}${slow}${notChecked || rosterUnknown
       ? `<span class="dim"> · </span><span class="fleet-lead-notchecked" title="${esc(notCheckedWhy)}">${notChecked
         ? `${rosterUnknown ? 'at least ' : ''}${notChecked} Mac${notChecked === 1 ? '' : 's'} not checked`
         : 'Macs not checked: unknown'}</span>` : ''}${rosterUnknown
-      ? `<span class="dim"> · </span><span class="fleet-lead-notchecked" title="${esc(notCheckedWhy)}">${rosterUnknown} site${rosterUnknown === 1 ? '' : 's'} with no known Macs</span>` : ''}${sites != null
-      ? `<span class="dim"> · </span>${button('sites', `${sites} site${sites === 1 ? '' : 's'} not answering`)}` : ''}${hiddenCount
+      ? `<span class="dim"> · </span><span class="fleet-lead-notchecked" title="${esc(notCheckedWhy)}">${rosterUnknown} site${rosterUnknown === 1 ? '' : 's'} with no known Macs</span>` : ''}${hiddenCount
       ? `<span class="dim"> · </span><span class="dim">${hiddenCount} machin${hiddenCount === 1 ? 'e' : 'es'} from ${esc(hiddenNames)} hidden${hiddenWorking ? ` (${hiddenWorking} working)` : ''} — </span><button type="button" class="sm" onclick="fleetShowAllLocations()">show</button>` : ''}</div>
-    ${failures.length ? `<div class="fleet-lead-failures" aria-label="Failures by location">${
-      failures.map(line => `<button type="button" class="sm fleet-lead-failure"
-        onclick="fleetPickLocation('${esc(line.id)}')">${esc(line.text)}</button>`).join('')}</div>` : ''}
-    ${fleetCapacityPick ? `<div class="fleet-lead-foot">${
-      (() => { const shown = fleetCapacityCount(d, fleetCapacityPick.key);
-        return shown != null ? `<span class="dim">Showing ${shown} ${esc(fleetCapacityWord(fleetCapacityPick.key))}</span>` : ''; })()
-      } <button type="button" class="sm" onclick="fleetCapacityClear()">Show all</button></div>` : ''}
+    ${fleetFilter !== 'all' ? `<div class="fleet-lead-foot"><span class="dim">Showing ${fleetVisible(fleetItems(d)).length} ${
+      esc((FLEET_FILTERS.find(f => f[0] === fleetFilter) || [, fleetFilter])[1]).toLowerCase()}</span>
+      <button type="button" class="sm" onclick="fleetPickStatus('${esc(fleetFilter)}')">Show all</button></div>` : ''}
     ${removed.length ? `<div class="fleet-lead-foot"><span class="dim">${removed.length}${removedOlder
       ? ` of ${removed.length + removedOlder}` : ''} removed here, still registered on ${removed.length === 1 ? 'its' : 'their'} site:</span> ${
       removed.map(entry => `<b>${esc(entry.label || entry.machine_id)}</b> <button type="button" class="sm"
@@ -10617,24 +10628,10 @@ async function fleetUndoRemove(controllerId, machineId) {
   }
 }
 
-function fleetCapacityFilter(key) {
-  fleetCapacityPick = { key };
-  fleetSitesDownOnly = key === 'sites';
-  fleetFacetState.clear();
-  if (key === 'sites') {
-    selectFleetTab('locations');
-  } else {
-    fleetFacetState.add(FLEET_STATE_WORDS[key] || key.charAt(0).toUpperCase() + key.slice(1));
-    selectFleetTab('machines');
-  }
-  fleetAfterFacetChange();
-}
-
-function fleetCapacityClear() {
-  fleetCapacityPick = null;
-  fleetSitesDownOnly = false;
-  fleetFacetState.clear();
-  fleetAfterFacetChange();
+// A header chip is a toggle on the one list: pressing it again shows all.
+function fleetPickStatus(key) {
+  if (fleetTab !== 'groups') selectFleetTab('groups');
+  fleetSetFilter(fleetFilter === key ? 'all' : key);
 }
 
 function renderFleetLocations(d) {
@@ -11149,7 +11146,6 @@ function fleetClearFacets() {
   fleetLocation = 'all';
   fleetQuery = '';
   fleetFilter = 'all';
-  fleetCapacityPick = null;
   fleetSitesDownOnly = false;
   const search = document.getElementById('fleet-search');
   if (search) search.value = '';
@@ -11529,34 +11525,32 @@ async function loadAutoStops(force) {
   renderAutoStops(fleetAutoStops);
 }
 
-// A table row for one Groups item: the same facts as its card, in the columns the other Fleet
-// tables use. The row's one primary action is Open; Details lives in the overflow.
+// A table row for one Groups item: **one status, and every other fact one click below.**
+// The owner, 2026-12-02: *"i don't understand how it all is … i just need simple sorting."*
+// Health, the cause sentence, the 7-day drops and last-seen are in the Details panel, not the
+// scan path. The row's one primary action is Open.
 function fleetGroupRow(item) {
   const row = item.row || {};
   const site = item.kind === 'site';
   const name = site ? (row.label || row.id || '—') : fleetMachineName(row);
-  const state = site
-    ? (row.reachable === true ? 'Online' : row.reachable === false ? fleetLocationStateWord(row) : 'Not read')
-    : fleetStateLabel(row);
-  const health = site
-    ? (row.reachable === true ? 'ok' : row.reachable === false ? 'warn' : '')
-    : fleetBadgeHealth(row);
+  const bucket = fleetBucket(item);
   const verdict = fleetVerdict(row.history, site ? row.reachable === false : fleetOfflineMachine(row));
   const heard = site && row.reachable === false ? fleetSiteLastHeard(row) : null;
   const cause = fleetCauseLine(row.causes)
     || (site && row.reachable === false
       ? `${fleetSiteCauseWord(row)}${heard ? ` · last heard ${heard}` : ' · never heard from'}`
-      : '—');
+      : '');
+  const seen = fleetSeenText(fleetLastSeen(item));
   const key = `${site ? 's' : 'm'}:${row.machine || row.id || row.label || ''}`;
   const openId = site ? (row.id || '') : (row.machine || '');
-  return `<tr>
+  const carried = row.last_known === true;
+  return `<tr${carried ? ' class="fleet-last-known"' : ''}>
     <td class="ft-lead" data-label="${site ? 'Site' : 'Machine'}"><div class="ft-name" title="${esc(name)}">${esc(name)}</div>
-      ${!site && row.location ? `<div class="ft-sub" title="${esc(row.location)}">${esc(row.location)}</div>` : ''}</td>
-    <td class="nowrap" data-label="State">${fleetBadge(state, health)}</td>
-    <td class="nowrap" data-label="Health" title="${esc(verdict.tip)}">${fleetBadge(verdict.text, verdict.health)}</td>
-    <td data-label="Likely cause" title="${esc(fleetCauseTooltip(row.causes))}"
-      style="${fleetCauseStyle(fleetCauseHealth(row.causes, row))}">${esc(cause)}</td>
-    <td data-label="Drops · 7 days">${site ? esc(fleetShortSummary(row.history)) : fleetStrip(row.history)}</td>
+      ${!site && row.location ? `<div class="ft-sub" title="${esc(row.location)}">${esc(row.location)}</div>` : ''}
+      ${carried ? '' : `<div><button type="button" class="sm ft-details" aria-expanded="false"
+        onclick="fleetToggleMachineDetails(this)">Details…</button></div>`}</td>
+    <td class="nowrap" data-label="Status"><div>${fleetBadge(fleetBucketWord(bucket), bucket.health)}</div>
+      ${carried && row.state_text ? `<div class="ft-sub">${esc(row.state_text)}</div>` : ''}</td>
     <td data-label="Actions"><div class="row">
       <button type="button" class="sm primary" data-open-kind="${site ? 'site' : 'machine'}"
         data-open-id="${esc(openId)}" data-open-label="${esc(name)}" onclick="fleetOpenFromButton(this)">Open</button>
@@ -11564,7 +11558,15 @@ function fleetGroupRow(item) {
         data-menu="group-${esc(key)}" onclick="toggleCardMenuFor(this)">More…</button>
         <div class="more-menu" id="pmenu-group-${esc(key)}" hidden>
           <button type="button" data-fleet-key="${esc(key)}" onclick="fleetShowDetails(this)">Details</button>
-        </div></span></div></td></tr>`;
+        </div></span></div></td></tr>${carried ? '' : `
+  <tr class="fleet-detail-row" hidden><td colspan="3"><div class="fleet-detail-body">
+    <div class="ft-sub">Health ${fleetBadge(verdict.text, verdict.health)}${seen ? ` · Seen ${esc(seen)}` : ''}${
+      cause ? ` · <span title="${esc(fleetCauseTooltip(row.causes))}"
+        style="${fleetCauseStyle(fleetCauseHealth(row.causes, row))}">${esc(cause)}</span>` : ''}</div>
+    ${verdict.tip ? `<div class="ft-sub hint">${esc(verdict.tip)}</div>` : ''}
+    <div class="cell-line" title="${esc(fleetStripTooltip(row.history))}">${fleetStrip(row.history)} ${esc(fleetShortSummary(row.history))}</div>
+    <div class="ft-sub hint">${esc(fleetHistoryLine(item))}</div>
+  </div></td></tr>`}`;
 }
 
 // Details from a table row: show the same item as a card, with its detail panel open.
@@ -11600,66 +11602,36 @@ function renderFleetGroups(d) {
          — ${read} were read. <button class="sm" type="button" onclick="fleetClearFilters()">Show all</button></div>`;
     body.innerHTML = visible.length
       ? (fleetViewFor('groups') === 'table'
-        ? `<div class="tablewrap"><table class="ftable"><thead><tr><th>Machine or site</th><th>State</th>
-           <th>Health</th><th>Likely cause</th><th>Drops · 7 days</th><th>Actions</th></tr></thead>
+        ? `<div class="tablewrap"><table class="ftable"><thead><tr><th>Machine or site</th>
+           <th>Status</th><th>Actions</th></tr></thead>
            <tbody>${visible.map(fleetGroupRow).join('')}</tbody></table></div>`
         : `<div class="fleet-macs">${visible.map(fleetCard).join('')}</div>`)
       : empty;
   }
   const summary = document.getElementById('fleet-summary');
   if (!summary) return;
-  const s = d.summary || {}, q = d.gateway_queue || {};
-  const problematic = items.filter(fleetProblematic).length;
-  // **The answer, from the same severity that colours each card.** Counted once per Mac or site
-  // at its worst cause; a row shown from a slow site's last report was not measured, so it is
-  // reported separately and counted as neither healthy nor broken.
-  const issues = fleetIssueCounts(items);
-  summary.innerHTML = fleetSummaryHtml(s, issues, q, d, problematic);
+  summary.innerHTML = fleetSummaryHtml(d, visible.length);
 }
 
-/**
- * The Fleet headline. Every figure comes from the Gateway's own summary or from the same rows the
- * list below draws; this only puts words around them.
- *
- * **Macs and workers are named separately.** One Mac runs many workers, and the owner read a
- * machine figure as "the actual number of workers/nodes" (2026-11-11), so both are stated.
- * **A Mac joined to two locations is two rows**, so when that happens the headline says how many
- * distinct Macs those rows are instead of implying they are separate machines.
- */
-function fleetSummaryHtml(s, issues, q, d, problematic) {
-  const issueTitle = 'Counted once per Mac or site, at its worst cause. Red is broken or down, '
-    + 'yellow is degraded but running, blue is information on a healthy Mac.';
+// The line under the list: how many rows are shown, the capacity figures that are not a per-row
+// status, and when the read happened. The bucket counts live in the one header above the panes
+// (`renderFleetCapacity`), so there is exactly one place to read them and no second vocabulary.
+function fleetSummaryHtml(d, shown) {
+  const s = d.summary || {}, q = d.gateway_queue || {};
+  const total = fleetBaseItems(d).length;
+  const label = fleetFilter === 'all'
+    ? `${total} machine${total === 1 ? '' : 's'} and site${total === 1 ? '' : 's'}`
+    : `${shown} of ${total} shown`;
   const shared = Number(s.machines_shared_across_locations || 0);
-  const distinct = s.machines_distinct;
-  return [
-    `<span><b>${s.machines_online ?? '?'}</b> of ${s.machines ?? '?'} Macs online</span>`,
-    (shared > 0
-      ? `<span title="One Mac joined to more than one location has one row per location here.">`
-        + `${distinct ?? '?'} distinct Mac${distinct === 1 ? '' : 's'} · `
-        + `${shared} row${shared === 1 ? '' : 's'} on a second location</span>` : ''),
-    `<span><b>${s.workers_ready ?? '?'}</b> of ${s.workers_total ?? '?'} workers ready</span>`,
-    // **Which figures were measured.** A slow site's Macs are in the list below but not in these
-    // counts; the number carried is said here so the two never read as the same kind of fact.
-    (issues.not_counted > 0
-      ? `<span title="Their site was slow to answer this read. They are listed from their last report and are not counted as online, down or degraded.">`
-        + `${issues.not_counted} not counted, shown from their last report</span>` : ''),
-    `<span><b>${s.pulse?.working ?? 0}</b> working</span>`,
-    `<span><b>${s.locations_up ?? '?'}</b> of ${s.locations ?? '?'} locations up</span>`,
-    `<span>Queue <b>${q.waiting ?? 0}</b> waiting, <b>${q.running ?? 0}</b> running</span>`,
-    `<span title="${esc(issueTitle)}">${issues.total
-      ? `<b>${issues.total}</b> issue${issues.total === 1 ? '' : 's'}: ${issues.down} down · `
-        + `${issues.degraded} degraded · ${issues.info} info`
-      : 'No issues'}</span>`,
-    // Counted from the rows below, so the figure and the list cannot disagree. **Flapping is the
-    // history verdict** (the owner's "problematic" threshold), not every down machine — naming it
-    // precisely keeps it from contradicting the issue count beside it. Press again to show all.
-    `<button type="button" class="badge ${problematic ? 'warn' : ''}" title="Rows at or above the drop threshold — press again to show every machine" onclick="fleetOnlyProblematic()">${problematic} flapping</button>`,
-    `<span>Updated ${ago(d.generated_at)}</span>`,
-    // "3 Macs on slow Ethernet": counted by the Gateway from the rows below, and named where it can.
-    (s.connections && s.connections.slow_ethernet > 0)
-      ? `<span class="badge warn" title="${esc((s.connections.slow_machines || []).join(', '))}">` +
-        `${s.connections.slow_ethernet} on slow Ethernet</span>` : '',
-  ].join('');
+  const facts = [
+    s.workers_total != null ? `<b>${s.workers_ready ?? 0}</b> of ${s.workers_total} workers ready`
+      : '<b>?</b> of ? workers ready',
+    shared > 0 ? `${s.machines_distinct ?? '?'} distinct Mac${s.machines_distinct === 1 ? '' : 's'} · `
+      + `${shared} row${shared === 1 ? '' : 's'} on a second location` : '',
+    `Queue <b>${q.waiting ?? 0}</b> waiting, <b>${q.running ?? 0}</b> running`,
+  ].filter(Boolean).join(' · ');
+  return `<span>${esc(label)}</span><span class="dim">${facts}</span>`
+    + `<span>Updated ${esc(ago(d.generated_at))}</span>`;
 }
 
 function renderFleet(d) {
