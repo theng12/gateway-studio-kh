@@ -11,6 +11,18 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.315</title>
+      <pubDate>Wed, 02 Dec 2026 17:56:21 +0000</pubDate>
+      <sparkle:version>0.2.315</sparkle:version>
+      <sparkle:shortVersionString>0.2.315</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **The Fleet page is one line, the status buttons and the list.** It opens on "33 Macs · 21 working · 12 need attention", a search box, the buttons All / Working / Not working / Offline / Not answering / Behind on version / Lite mode, and one row a Mac — Not working first, one plain word a row. Everything else (view, sort, location, bulk actions, warnings, the flapping threshold, work orders, final rendering) is behind one More button; sites have their own Locations tab.
+- **A Mac's own version is read and compared.** The roster may state `app_version`; each row shows it in Details and the page marks a Mac behind when it is older than the version this Gateway targets — using the same comparison the site row already uses. A Mac that answered but reports no version is **Behind on version** with the plain reason "too old to report its version"; a Mac that did not answer is Offline and its version is not judged. Absence is never read as current.
+- **Appearance is one popup.** System / Light / Dark in a single control instead of a segmented pill that clipped to two visible options and drew the unselected ones grey.
+- **The update message no longer stays after the problem has gone.** A blocked update line re-checks once a minute against the launcher's install marker, and the arrow button becomes **Check again**.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.315/bd124eb7f023-Gateway.Studio.KH-0.2.315-29f5ae6c-202612021516.dmg" length="70645950" type="application/octet-stream" sparkle:edSignature="MMB58yFMveDQlQBeo4+H9XW/2jWxX0wsSSXaT5KzAGwKBCzFvtnJzvLEqxtSGdvFk/j4xnKBA1sYT6y/7ep/Bw==" />
+    </item>
+    <item>
       <title>Version 0.2.314</title>
       <pubDate>Wed, 02 Dec 2026 14:33:37 +0000</pubDate>
       <sparkle:version>0.2.314</sparkle:version>
