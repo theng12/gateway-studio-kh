@@ -13,6 +13,14 @@ A macOS menubar app (`/Applications/gateway-kh.app`, bundle id `kh.gateway.menub
 
 ## Versions
 
+- **0.2.313** — 2026-12-02. **Pool wait rule and the artefact door; the pool is still off by default.**
+  A pool job is excluded from the placement sweep and has `wait_ceiling_seconds` (900) and
+  `wait_max_seconds` (3600) with four endings (`POOL_NEVER_CLAIMED`, `POOL_NO_CLAIMANT`,
+  `POOL_FLEET_BUSY`, or claimed). A claimant uploads each result to
+  `POST /v1/fleet/claim/{claim_id}/artifact` (multipart, fence-checked, 256 MiB, budgeted door),
+  settled through `worker.settle_result` into `ARTIFACT_DIR`, and an answer naming artefacts
+  requires the files to exist (`ARTIFACTS_MISSING`). A claimant credential opens only that door
+  through the upload middleware. Contract: §1, §5b, §6 of `claim-pool-contract-20261201.md`.
 - **0.2.312** — 2026-12-02. **Fleet claim pool, off by default**, the version the feed serves.
   Node access is a **per-node token** (`gcn_`, returned once, digest-only, revocable on its own,
   minted by the node's controller through `POST /v1/fleet/nodes`), never the Fleet credential and

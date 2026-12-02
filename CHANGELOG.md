@@ -10,6 +10,16 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.313 — 2026-12-02
+
+- **A job waiting in the claim pool now has its own deadline and four ways to end, none of them "wait for ever".** It waits for a Mac to claim it, not for a placement: a free Mac nobody used ends `POOL_NEVER_CLAIMED` naming it; nothing that could take it ends `POOL_NO_CLAIMANT`; a fleet that stays busy ends `POOL_FLEET_BUSY` at the total cap (`wait_max_seconds`, one hour) naming the busy Macs. Below the cap a busy fleet renews the wait, and the row always names the time it ends by. Both settings are yours to change.
+- **A claimed job's finished file comes home.** The Mac that claims a job uploads each result to the Gateway under its own claim, and every existing Story route serves it — an image or voice job claimed from the pool is now usable, not just text.
+- **A claimed job can no longer report success for a file that never arrived.** An answer that names artefacts is refused unless that many files were actually uploaded, so a success whose links 404 is never recorded.
+- **A claiming Mac's credential opens exactly one door.** Its token can claim, beat, answer and upload its own result, and nothing else.
+- **The claim pool still ships off by default.** Nothing changes for a Gateway that has not switched it on.
+
+---
+
 ## 0.2.312 — 2026-12-02
 
 - **The Gateway can now be the one place a fleet job is claimed from, with one job per lease.** Off by default: turn it on with `fleet-claims.local.json` `{"enabled": true}` and fleet work waits for a controller's claim instead of being pushed. A controller claims on behalf of its fleet and dispatches to its own Macs exactly as before; its nodes claim directly only after the controller's lease has lapsed. A claim prefers the model already resident on the claimant. A lease carries an owner, an expiry and a fencing token; a late answer from a lapsed lease is refused, never adopted.
