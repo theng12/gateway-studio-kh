@@ -139,6 +139,9 @@ from .content_packs import MAX_ARCHIVE as _PACK_MAX_ARCHIVE  # noqa: E402 - a co
 #: the door has to allow the archive *and* whatever the request carries beside it.
 _MAX_PACK_BODY = _PACK_MAX_ARCHIVE + (2 * 1024 * 1024)
 _EXTENSION_RESULT_BODY = extension_workers.MAX_RESULT_BYTES + (2 * 1024 * 1024)
+#: A claiming node's finished file: the same ceiling as a browser worker's result, plus the
+#: multipart envelope. Named here so the door is budgeted and spooled like every other upload.
+_CLAIM_ARTIFACT_BODY = _EXTENSION_RESULT_BODY
 
 #: What a multipart envelope costs around one file: boundaries, part headers, the other fields.
 #: **A declared `Content-Length` is the whole body, never the file**, so a route that compares
@@ -198,6 +201,9 @@ _UPLOAD_CEILINGS: tuple[tuple["re.Pattern[str]", int, str, str], ...] = (
     # A browser worker's finished clip, streamed by its route (`extension_workers`).
     (re.compile(r"^/api/workers/jobs/[^/]+/result$"), _EXTENSION_RESULT_BODY,
      "a browser worker's result", "upload"),
+    # A claiming node's finished file for the lease it holds (`claim_pool.upload_artifact`).
+    (re.compile(r"^/v1/fleet/claim/[^/]+/artifact$"), _CLAIM_ARTIFACT_BODY,
+     "a claimant's artefact", "upload"),
 )
 
 #: Any other request with a body: JSON and small forms. Four MiB, because the largest

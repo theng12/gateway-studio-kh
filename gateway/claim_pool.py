@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import logging
 import os
 import re
@@ -37,7 +38,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, File, Form, Header, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from .config import DATA_DIR
@@ -275,6 +276,28 @@ class Pool:
             self._end_locked(claim_id, "released", row["job_id"])
             return {"claim_id": claim_id, "released": True}
 
+    def check_lease(self, claim_id: str, fencing: int, *, owner: str,
+                    now: float | None = None) -> dict[str, Any]:
+        """The job this live lease covers, or a refusal. Does **not** end the lease.
+
+        The artefact door asks this before a byte is kept and before the answer arrives; only
+        `answer` retires a lease, so an upload that is refused leaves the claim exactly as it
+        was and the claimant can try again inside the same window.
+        """
+        now = time.time() if now is None else now
+        with self._lock:
+            self._sweep_locked(now)
+            row = self._row_locked(claim_id)
+            if row is None or row["state"] != "active" or row["fencing"] != fencing:
+                raise PoolRefused(
+                    409, "LEASE_LAPSED",
+                    "this lease lapsed or was replaced; nothing was recorded and the upload is"
+                    " refused, exactly as a late answer is",
+                )
+            if row["owner"] != owner:
+                raise PoolRefused(403, "LEASE_NOT_YOURS", "this lease belongs to another claimant")
+            return {"claim_id": claim_id, "job_id": row["job_id"], "fencing": row["fencing"]}
+
     def answer(self, claim_id: str, fencing: int, *, owner: str,
                now: float | None = None) -> dict[str, Any]:
         """Retire the lease for an answer the fence accepts; the caller settles the job.
@@ -440,6 +463,11 @@ def _controllers() -> dict[str, str]:
             out[controller_id] = token
     return out
 
+
+#: The largest artefact a claimant may upload — the same ceiling a browser worker's result
+#: gets, because it is the same kind of file arriving by the same kind of door. The HTTP body
+#: ceiling in `api.py` is this plus room for the multipart envelope.
+MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 
 #: One token per node, stored only as its sha256 digest and revocable on its own — the same
 #: shape the browser workers use (`extension_workers`). The node's *controller* mints it through
@@ -838,11 +866,33 @@ def answer(payload: dict[str, Any], authorization: str | None = Header(default=N
         if verdict.get("state") not in ("succeeded", "failed"):
             raise PoolRefused(422, "ANSWER_INVALID",
                               "answer.state must be 'succeeded' or 'failed'")
-        settled = pool().answer(str(payload.get("claim_id") or ""), payload.get("fencing"),
-                                owner=claimant["owner"])
+        claim_id = str(payload.get("claim_id") or "")
+        lease = pool().check_lease(claim_id, payload.get("fencing"), owner=claimant["owner"])
+        declared = verdict.get("artifacts") if isinstance(verdict.get("artifacts"), list) else []
+        if verdict["state"] == "succeeded" and declared:
+            # **An answer may not declare files that never arrived.** Settling `succeeded` on
+            # the Hub's word alone published asset URLs that 404 — a success nobody can open is
+            # worse than a refusal. The files are counted on the job, not taken from the answer.
+            row = pool().store.get(lease["job_id"]) or {}
+            recorded = row.get("artifacts_json")
+            try:
+                recorded = json.loads(recorded) if isinstance(recorded, str) else (recorded or [])
+            except ValueError:
+                recorded = []
+            present = [a for a in recorded if isinstance(a, dict) and a.get("path")
+                       and os.path.isfile(str(a["path"]))]
+            if len(present) < len(declared):
+                raise PoolRefused(
+                    409, "ARTIFACTS_MISSING",
+                    f"this answer declares {len(declared)} artefact(s), but {len(present)}"
+                    f" arrived with a file on disk. Upload each one with"
+                    f" POST /v1/fleet/claim/{claim_id}/artifact before answering; nothing was"
+                    f" settled and the lease is unchanged.",
+                )
+        settled = pool().answer(claim_id, payload.get("fencing"), owner=claimant["owner"])
     except PoolRefused as exc:
         return _refusal(exc)
-    from .runtime import store
+    store = pool().store
 
     job_id = settled["job_id"]
     if verdict["state"] == "succeeded":
@@ -858,6 +908,54 @@ def answer(payload: dict[str, Any], authorization: str | None = Header(default=N
                    detail=str(error.get("detail") or "the claiming node reported a failure"),
                    retryable=bool(error.get("retryable")))
     return {"settled": True, "state": verdict["state"], "job_id": job_id}
+
+
+@router.post("/v1/fleet/claim/{claim_id}/artifact")
+async def upload_artifact(claim_id: str, file: UploadFile = File(...),
+                          mediaType: str = Form(default=""),
+                          fencing: str = Form(default=""),
+                          authorization: str | None = Header(default=None)) -> Any:
+    """A claimant uploads one finished file for the job its lease holds.
+
+    The same door a browser worker uses for its result (`/api/workers/jobs/{id}/result`), and
+    the same settlement: `worker.settle_result` checks the artefact, reserves disk room, writes
+    it under `ARTIFACT_DIR` and settles the job, so every existing Story route serves it. The
+    fence is checked before a byte is kept — a lapsed or replaced lease records nothing.
+    """
+    if not enabled():
+        return _off()
+    try:
+        claimant = _claimant(authorization)
+        try:
+            fence = int(str(fencing))
+        except ValueError:
+            raise PoolRefused(422, "FENCE_INVALID",
+                              "fencing must be the integer the claim returned") from None
+        lease = pool().check_lease(claim_id, fence, owner=claimant["owner"])
+        media = (mediaType or "").split(";")[0].strip().lower()
+        if not media or "/" not in media:
+            raise PoolRefused(422, "ARTIFACT_INVALID",
+                              "mediaType must be stated, for example image/png")
+        content = await file.read(MAX_ARTIFACT_BYTES + 1)
+        if len(content) > MAX_ARTIFACT_BYTES:
+            raise PoolRefused(413, "ARTIFACT_TOO_LARGE",
+                              f"an artefact may be at most {MAX_ARTIFACT_BYTES} bytes")
+        if not content:
+            raise PoolRefused(422, "ARTIFACT_INVALID", "the uploaded file is empty")
+    except PoolRefused as exc:
+        return _refusal(exc)
+    from . import worker as worker_module
+    from .adapters.base import BackendError, BackendResult
+
+    store = pool().store
+    try:
+        settled = worker_module.settle_result(
+            lease["job_id"], BackendResult(content=content, media_type=media), store)
+    except BackendError as exc:
+        return JSONResponse(status_code=422,
+                            content={"code": "ARTIFACT_INVALID", "detail": str(exc)})
+    return {"uploaded": True, "job_id": lease["job_id"], "bytes": len(content),
+            "media_type": media, "settled": settled}
 
 
 @router.post("/v1/fleet/nodes")

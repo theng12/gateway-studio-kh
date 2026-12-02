@@ -12,8 +12,10 @@ the store's own `mark_running`/`unclaim` pair — a fake store would test nothin
 """
 from __future__ import annotations
 
+import asyncio
 import atexit
 import json
+import os
 import os
 import sys
 import tempfile
@@ -38,6 +40,7 @@ os.environ.update({
     "GATEWAY_FLEET_NODES": str(_TMP / "fleet-nodes.json"),
     "STUDIOHUB_READY_FILE": str(_TMP / "no-hub.json"),
     "GATEWAY_NO_MIGRATE": "1",
+    "GATEWAY_API_KEY": "ceiling-key",
 })
 
 from unittest.mock import patch  # noqa: E402
@@ -69,6 +72,21 @@ def _settings(*, enabled: bool = True, ceiling: float = 900.0,
                     "wait_ceiling_seconds": ceiling,
                     "wait_max_seconds": max_seconds}), encoding="utf-8")
     claim_pool.reset_for_tests()
+
+
+PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0d" + b"IHDR"
+       + (1).to_bytes(4, "big") + (1).to_bytes(4, "big") + b"\x08\x06\x00\x00\x00"
+       + b"\x00" * 16)
+
+
+class _FakeUpload:
+    """An UploadFile's one useful verb."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    async def read(self, limit: int = -1) -> bytes:
+        return self._data if limit < 0 else self._data[:limit]
 
 
 class _WaitStore:
@@ -295,6 +313,100 @@ class ClaimPoolTests(unittest.TestCase):
                                              eligibility=lambda _: busy)
         self.assertEqual(late["failed"], 0, "a claimed job is not in the waiting set")
         self.assertEqual(self.store.get(job["id"])["state"], "running")
+
+    def _leased_job(self, label: str) -> tuple[dict, dict, str]:
+        """A submitted job leased to a node token; returns (job, lease, token)."""
+        job = _submit(self.store, label)
+        token = claim_pool.mint_node_token(CONTROLLER, NODE["node_id"])["node_token"]
+        lease = self.pool.claim([job], NODE)
+        self.assertIsNotNone(lease)
+        return job, lease, token
+
+    def _upload(self, lease: dict, token: str, data: bytes = PNG,
+                media: str = "image/png") -> object:
+        with patch.object(claim_pool, "pool", lambda: self.pool):
+            return asyncio.run(claim_pool.upload_artifact(
+                claim_id=lease["claim_id"], file=_FakeUpload(data), mediaType=media,
+                fencing=str(lease["fencing"]), authorization="Bearer " + token))
+
+    def test_an_uploaded_artifact_settles_the_job_and_is_served(self) -> None:
+        job, lease, token = self._leased_job("upload-settles")
+        with patch.object(claim_pool, "offers", return_value=True):
+            answer = self._upload(lease, token)
+        self.assertIsInstance(answer, dict)
+        self.assertTrue(answer["settled"])
+        row = self.store.get(job["id"])
+        self.assertEqual(row["state"], "succeeded")
+        artifacts = json.loads(row["artifacts_json"])
+        path = artifacts[0]["path"]
+        self.assertTrue(os.path.isfile(path))
+        self.assertEqual(open(path, "rb").read(), PNG)
+        self.assertEqual(row["asset_path"], path)
+
+        # The bytes are served by the existing route, not a new one. `api` binds the store at
+        # import, so the route is pointed at this test's store.
+        from fastapi.testclient import TestClient
+        from gateway import api as api_module
+
+        with patch.object(api_module, "store", self.store):
+            response = TestClient(api_module.app).get(
+                f"/v1/images/{job['id']}/file",
+                headers={"Authorization": f"Bearer {os.environ['GATEWAY_API_KEY']}"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, PNG)
+
+    def test_a_lapsed_lease_refuses_the_upload_and_records_nothing(self) -> None:
+        job = _submit(self.store, "upload-late")
+        token = claim_pool.mint_node_token(CONTROLLER, NODE["node_id"])["node_token"]
+        early = self.pool.claim([job], NODE, lease_seconds_for=0.01)
+        self.assertIsNotNone(early)
+        time.sleep(0.05)  # the lease lapses on its own clock
+        refused = self._upload(early, token)
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(json.loads(refused.body)["code"], "LEASE_LAPSED")
+        row = self.store.get(job["id"])
+        self.assertNotEqual(row["state"], "succeeded")
+        self.assertFalse(row.get("artifacts_json") and json.loads(row["artifacts_json"]))
+
+    def test_a_node_cannot_upload_for_a_job_it_does_not_hold(self) -> None:
+        job = _submit(self.store, "upload-not-yours")
+        held = self.pool.claim([job], CTRL)  # the controller holds it
+        self.assertIsNotNone(held)
+        other = claim_pool.mint_node_token(CONTROLLER, "another-mac")["node_token"]
+        refused = self._upload(held, other)
+        self.assertEqual(refused.status_code, 403)
+        self.assertEqual(json.loads(refused.body)["code"], "LEASE_NOT_YOURS")
+        self.assertNotEqual(self.store.get(job["id"])["state"], "succeeded")
+
+    def test_an_oversize_upload_names_its_ceiling(self) -> None:
+        job, lease, token = self._leased_job("upload-oversize")
+        with patch.object(claim_pool, "MAX_ARTIFACT_BYTES", 1024):
+            refused = self._upload(lease, token, data=b"x" * 1025)
+        self.assertEqual(refused.status_code, 413)
+        body = json.loads(refused.body)
+        self.assertEqual(body["code"], "ARTIFACT_TOO_LARGE")
+        self.assertIn("1024 bytes", body["detail"])
+        self.assertNotEqual(self.store.get(job["id"])["state"], "succeeded")
+
+    def test_an_answer_declaring_files_that_never_arrived_does_not_succeed(self) -> None:
+        job, lease, token = self._leased_job("answer-without-file")
+        auth = "Bearer " + token
+        declared = {"claim_id": lease["claim_id"], "fencing": lease["fencing"],
+                    "answer": {"state": "succeeded",
+                               "artifacts": [{"media_type": "image/png", "bytes": len(PNG)}]}}
+        with patch.object(claim_pool, "pool", lambda: self.pool):
+            refused = claim_pool.answer(declared, authorization=auth)
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(json.loads(refused.body)["code"], "ARTIFACTS_MISSING")
+        row = self.store.get(job["id"])
+        self.assertEqual(row["state"], "running", "nothing was settled on the Hub's word")
+
+        with patch.object(claim_pool, "offers", return_value=True):
+            self._upload(lease, token)
+            with patch.object(claim_pool, "pool", lambda: self.pool):
+                settled = claim_pool.answer(declared, authorization=auth)
+        self.assertEqual(settled["state"], "succeeded")
+        self.assertEqual(self.store.get(job["id"])["state"], "succeeded")
 
     def test_the_switch_is_off_until_it_is_written(self) -> None:
         claim_pool.SETTINGS_PATH.unlink()
