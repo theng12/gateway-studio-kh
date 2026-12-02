@@ -91,9 +91,34 @@ def lease_seconds() -> float:
     return min(max(value, _LEASE_MIN), _LEASE_MAX)
 
 
+#: How long a job may wait in the pool for a claimant. **Its own number, not the placement
+#: bound's**: a pool job is waiting for a *claim*, not for a placement, so the 45-minute
+#: placement rule does not describe it. The owner's standing default for a free wait is 15
+#: minutes; `fleet-claims.local.json` `{"wait_ceiling_seconds": 900}` overrides it live.
+DEFAULT_WAIT_CEILING_SECONDS = 900.0
+_WAIT_MIN, _WAIT_MAX = 60.0, 6 * 3600.0
+#: Never fail an empty-candidate job on an unread fleet: a location this Gateway has not read
+#: yet may well be up. The reason is rewritten on the row every minute so the wait is visible.
+_REPORT_AFTER_SECONDS = 60.0
+
+_wait_deadlines: dict[str, float] = {}
+_wait_lock = threading.Lock()
+
+
+def wait_ceiling_seconds() -> float:
+    try:
+        value = float(_settings().get("wait_ceiling_seconds"))
+    except (TypeError, ValueError):
+        return DEFAULT_WAIT_CEILING_SECONDS
+    return min(max(value, _WAIT_MIN), _WAIT_MAX)
+
+
 def reset_for_tests() -> None:
     _settings_cache["stamp"] = None
     _settings_cache["value"] = {}
+    with _wait_lock:
+        _wait_deadlines.clear()
+    _offer_cache.clear()
 
 
 class PoolRefused(ValueError):
@@ -543,24 +568,37 @@ def _claimable(now: float) -> list[dict[str, Any]]:
     return [job for job in due if offers(job)]
 
 
+#: `offers()` walks the fleet snapshot, so it is asked again for every waiting job on every
+#: worker pass. Five seconds is the same window `_no_eligible_machine` gives eligibility: a
+#: location that went offline stays visible for one more pass, which is a moment, not a wait.
+_offer_cache: dict[tuple[str, str], tuple[float, bool]] = {}
+_OFFER_CACHE_SECONDS = 5.0
+
+
 def offers(job: dict[str, Any]) -> bool:
     """True when a *remote* location offers this job's model and modality.
 
     Fail-open: anything unreadable means "not the pool's", so the push dispatcher keeps the
     job. A pool that cannot answer must never strand work.
     """
+    key = (str(job.get("model_id") or ""), str(job.get("modality") or ""))
+    cached = _offer_cache.get(key)
+    if cached is not None and time.monotonic() - cached[0] < _OFFER_CACHE_SECONDS:
+        return cached[1]
     try:
         from . import fleet
 
-        definition, _note = fleet.route(str(job.get("model_id") or ""),
-                                        str(job.get("modality") or ""))
+        definition, _note = fleet.route(*key)
         if definition is None:
-            return False
-        provider_id = str(getattr(definition, "id", "") or "")
-        return (fleet.is_location_provider(provider_id)
-                and provider_id != fleet.provider_id_for(fleet.LOCAL_ID))
+            answer = False
+        else:
+            provider_id = str(getattr(definition, "id", "") or "")
+            answer = (fleet.is_location_provider(provider_id)
+                      and provider_id != fleet.provider_id_for(fleet.LOCAL_ID))
     except Exception:  # noqa: BLE001 - see the docstring
-        return False
+        answer = False
+    _offer_cache[key] = (time.monotonic(), answer)
+    return answer
 
 
 def leave_to_pool(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -572,6 +610,106 @@ def leave_to_pool(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not enabled():
         return jobs
     return [job for job in jobs if not offers(job)]
+
+
+def _eligibility(job: dict[str, Any]) -> dict[str, Any]:
+    """What the fleet could do with this job right now, in `dispatch_eligibility`'s own shape."""
+    from . import fleet
+
+    return fleet.dispatch_eligibility(str(job.get("model_id") or ""),
+                                      str(job.get("modality") or ""))
+
+
+def _candidate_names(reading: dict[str, Any]) -> str:
+    names = [str(c.get("label") or c.get("location_id") or "a Mac")
+             for c in (reading.get("candidates") or [])[:4]]
+    return ", ".join(names)
+
+
+def settle_waiting(store: Any, *, now: float | None = None,
+                   eligibility: Any = None) -> dict[str, int]:
+    """Give every waiting pool job either a deadline it can see or a terminal answer.
+
+    **A pool job waits for a claimant, not for a placement**, so the placement bound does not
+    apply to it (`worker._sweep_placement_bound` skips the jobs this module owns). Its own
+    ceiling is `wait_ceiling_seconds()` and it is on the row. At the deadline:
+
+      * a Mac that could take the job right now and never claimed it → ``POOL_NEVER_CLAIMED``,
+        naming it: waiting for a claim that never came is not progress;
+      * only busy Macs → **progress beats the clock**: the deadline moves out one ceiling and
+        the row says so, because a fleet that is working can still run this job;
+      * nothing that could ever take it → ``POOL_NO_CLAIMANT``, naming what was looked for.
+
+    Between deadlines the row's reason says what it is waiting for and how long is left. Every
+    way out is terminal and different: a claim makes the job ``running`` (the lease's own expiry
+    bounds it, and a late answer after that lapse is refused by the fence), and the two failures
+    above each say why nothing was sent. Nothing here ever writes a job that is not in the pool.
+
+    `eligibility` is injectable for tests; the default asks the live fleet.
+    """
+    out = {"checked": 0, "waiting": 0, "failed": 0}
+    if not enabled():
+        return out
+    moment = time.time() if now is None else now
+    read = getattr(store, "waiting_past", None)
+    if read is None:
+        return out
+    ceiling = wait_ceiling_seconds()
+    read_eligibility = eligibility or _eligibility
+    defer = getattr(store, "defer", None)
+    fail = getattr(store, "fail", None)
+    for job in read(moment - _REPORT_AFTER_SECONDS):
+        if not offers(job):
+            continue
+        job_id = str(job.get("id") or "")
+        if not job_id:
+            continue
+        out["checked"] += 1
+        created = float(job.get("created_at") or moment)
+        with _wait_lock:
+            deadline = _wait_deadlines.get(job_id, created + ceiling)
+        minutes = max(1, int((ceiling + 59) // 60))
+        if moment < deadline:
+            reason = (f"Waiting for a Mac to claim it — {int((deadline - moment) // 60) + 1}"
+                      f" of {minutes} min allowed, then it ends with a reason")
+            if defer is not None and reason[:300] != str(job.get("defer_reason") or ""):
+                defer(job_id, delay_s=0, reason=reason)
+            out["waiting"] += 1
+            continue
+        reading = read_eligibility(job) or {}
+        model_id = str(job.get("model_id") or "")
+        if reading.get("available") and fail is not None:
+            names = _candidate_names(reading) or "a Mac"
+            fail(job_id, code="POOL_NEVER_CLAIMED", retryable=True, detail=(
+                f"A Mac that can run '{model_id}' was free for {minutes} min and nothing"
+                f" claimed this job: {names}. The pool takes work only when a controller or"
+                f" one of its Macs asks for it; nothing was sent to any provider, so retrying"
+                f" is safe."))
+            out["failed"] += 1
+            with _wait_lock:
+                _wait_deadlines.pop(job_id, None)
+            continue
+        if reading.get("busy_only") and defer is not None:
+            # Progress beats the clock: the fleet can run this job, it is just working.
+            with _wait_lock:
+                _wait_deadlines[job_id] = moment + ceiling
+            defer(job_id, delay_s=0, reason=(
+                f"Waiting for a claimant — every Mac that can run '{model_id}' is busy;"
+                f" checked again in {minutes} min"))
+            out["waiting"] += 1
+            continue
+        if fail is not None:
+            from . import fleet
+
+            summary = (fleet.dispatch_reason_summary(reading) if reading.get("rejections")
+                       else "no location's state could be read for this model")
+            fail(job_id, code="POOL_NO_CLAIMANT", retryable=True, detail=(
+                f"No Mac could take '{model_id}' in {minutes} min of waiting for a claimant —"
+                f" {summary}. Nothing was sent to any provider, so retrying is safe."))
+            out["failed"] += 1
+            with _wait_lock:
+                _wait_deadlines.pop(job_id, None)
+    return out
 
 
 @router.post("/v1/fleet/claim")

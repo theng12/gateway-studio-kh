@@ -2590,6 +2590,9 @@ class Worker:
         #: background job (`_background_room`); `None` until read. Cleared each pass.
         self._normal_waiting: set[tuple[str, str]] | None = None
         self.hold_sweep: dict[str, int] = {}
+        #: What the pool-wait sweep last found (checked, waiting, failed). Its own counter so an
+        #: operator can tell "the pool is waiting on Macs" from "the pool is failing work".
+        self.pool_wait: dict[str, int] = {}
         #: What the wedged-run sweep last found (0.2.271): checked, adopted, ended, left. Same
         #: thread and timer as the hold sweep.
         self.wedged_sweep: dict[str, int] = {}
@@ -3454,6 +3457,14 @@ class Worker:
                 # a 45-minute ceiling. This pass looks at age, not readiness.
                 if not self.dispatch_paused():
                     self._sweep_placement_bound()
+                # **A pool job's wait is not a placement wait.** It has its own ceiling and its
+                # own two endings (`claim_pool.settle_waiting`); without this call a job waiting
+                # for a claimant had no deadline at all.
+                if not self.dispatch_paused():
+                    try:
+                        self.pool_wait = claim_pool.settle_waiting(self.store)
+                    except Exception:  # noqa: BLE001 - a sweep must never stop dispatch
+                        log.exception("pool-wait sweep failed")
                 for job in due:
                     if self._stop.is_set():
                         return
@@ -3849,9 +3860,16 @@ class Worker:
         read = getattr(self.store, "waiting_past", None)
         if read is None:
             return
+        from . import claim_pool
+
         for job in read(cutoff):
             if (job.get("state") != "accepted" or job.get("upstream_job_id")
                     or job.get("dispatch_started_at")):
+                continue
+            if claim_pool.enabled() and claim_pool.offers(job):
+                # **A pool job is waiting for a claimant, not a placement.** The placement bound
+                # describes a job this Gateway was trying to place; this one it deliberately did
+                # not, and `settle_waiting` owns its deadline instead.
                 continue
             job_id = job["id"]
             self._placement_wait_started.setdefault(
@@ -3902,6 +3920,7 @@ class Worker:
             "in_flight": self.active(),
             "dispatch_paused": self.dispatch_paused(),
             "hold_sweep": dict(self.hold_sweep),
+            "pool_wait": dict(self.pool_wait),
             "wedged_sweep": dict(self.wedged_sweep),
             "superseded_sweep": dict(self.superseded_sweep),
             # What the running-job watchdog last saw: how many silent jobs it asked, how many it

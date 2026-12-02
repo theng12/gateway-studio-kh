@@ -62,10 +62,36 @@ def _submit(store: JobStore, label: str) -> dict:
     return row
 
 
-def _settings(*, enabled: bool = True) -> None:
+def _settings(*, enabled: bool = True, ceiling: float = 900.0) -> None:
     claim_pool.SETTINGS_PATH.write_text(
-        json.dumps({"enabled": enabled, "lease_seconds": LEASE}), encoding="utf-8")
+        json.dumps({"enabled": enabled, "lease_seconds": LEASE,
+                    "wait_ceiling_seconds": ceiling}), encoding="utf-8")
     claim_pool.reset_for_tests()
+
+
+class _WaitStore:
+    """Only what the waiting rule asks of a store."""
+
+    def __init__(self, jobs: list[dict]) -> None:
+        self.jobs = jobs
+        self.deferred: dict[str, str] = {}
+        self.failed: dict[str, tuple[str, str]] = {}
+
+    def waiting_past(self, cutoff: float) -> list[dict]:
+        return [job for job in self.jobs if job["created_at"] <= cutoff]
+
+    def defer(self, job_id: str, *, delay_s: float, reason: str) -> bool:
+        self.deferred[job_id] = reason
+        return True
+
+    def fail(self, job_id: str, *, code: str, detail: str, retryable: bool = False) -> bool:
+        self.failed[job_id] = (code, detail)
+        return True
+
+
+def _pool_job(job_id: str, created: float) -> dict:
+    return {"id": job_id, "model_id": "flow::image", "modality": "image",
+            "created_at": created, "params": "{}"}
 
 
 class ClaimPoolTests(unittest.TestCase):
@@ -153,6 +179,69 @@ class ClaimPoolTests(unittest.TestCase):
         self.assertNotIn(job["id"], [row["id"] for row in self.store.due(time.time() + 3600)])
         with self.assertRaises(PoolRefused):
             self.pool.answer(fresh["claim_id"], fresh["fencing"], owner=NODE["owner"])
+
+    def test_a_pool_job_no_mac_could_take_ends_at_its_ceiling(self) -> None:
+        _settings(ceiling=900)
+        job = _pool_job("j-nothing", 1000.0)
+        store = _WaitStore([job])
+        reading = {"available": False, "busy_only": False, "candidates": [],
+                   "rejections": [{"label": "office-imac", "reason": "offline"}]}
+        with patch.object(claim_pool, "offers", return_value=True):
+            out = claim_pool.settle_waiting(store, now=1901.0,
+                                            eligibility=lambda _: reading)
+        self.assertEqual(out["failed"], 1)
+        code, detail = store.failed["j-nothing"]
+        self.assertEqual(code, "POOL_NO_CLAIMANT")
+        self.assertIn("No Mac could take 'flow::image'", detail)
+        self.assertIn("office-imac", detail)
+        self.assertIn("retrying is safe", detail)
+
+    def test_a_pool_job_an_idle_mac_never_claimed_ends_with_that_reason(self) -> None:
+        _settings(ceiling=900)
+        job = _pool_job("j-idle", 1000.0)
+        store = _WaitStore([job])
+        reading = {"available": True, "busy_only": False,
+                   "candidates": [{"label": "office-imac-green"}], "rejections": []}
+        with patch.object(claim_pool, "offers", return_value=True):
+            claim_pool.settle_waiting(store, now=1901.0, eligibility=lambda _: reading)
+        code, detail = store.failed["j-idle"]
+        self.assertEqual(code, "POOL_NEVER_CLAIMED")
+        self.assertIn("office-imac-green", detail)
+        self.assertIn("was free for 15 min", detail)
+
+    def test_progress_beats_the_clock_for_a_busy_fleet(self) -> None:
+        _settings(ceiling=900)
+        job = _pool_job("j-busy", 1000.0)
+        store = _WaitStore([job])
+        busy = {"available": False, "busy_only": True, "candidates": [],
+                "rejections": [{"label": "office-imac", "reason": "no_slot"}]}
+        with patch.object(claim_pool, "offers", return_value=True):
+            first = claim_pool.settle_waiting(store, now=1901.0, eligibility=lambda _: busy)
+            # The deadline moved out one ceiling; the same job at the old deadline is not failed.
+            second = claim_pool.settle_waiting(store, now=1901.0 + 899.0,
+                                               eligibility=lambda _: busy)
+            third = claim_pool.settle_waiting(store, now=1901.0 + 901.0,
+                                              eligibility=lambda _: busy)
+        self.assertEqual((first["failed"], second["failed"], third["failed"]), (0, 0, 0))
+        self.assertIn("busy", store.deferred["j-busy"])
+        self.assertEqual(third["waiting"], 1)
+
+    def test_a_claim_inside_the_ceiling_still_runs(self) -> None:
+        _settings(ceiling=900)
+        job = _submit(self.store, "claimed-in-time")
+        busy = {"available": False, "busy_only": True, "candidates": [],
+                "rejections": [{"label": "office-imac", "reason": "no_slot"}]}
+        created = float(self.store.get(job["id"])["created_at"])
+        with patch.object(claim_pool, "offers", return_value=True):
+            early = claim_pool.settle_waiting(self.store, now=created + 840.0,
+                                              eligibility=lambda _: busy)
+            self.assertEqual(early["failed"], 0)
+            found = self.pool.claim([job], CTRL)
+            self.assertIsNotNone(found, "a claim at 14 minutes is not refused")
+            late = claim_pool.settle_waiting(self.store, now=created + 960.0,
+                                             eligibility=lambda _: busy)
+        self.assertEqual(late["failed"], 0, "a claimed job is not in the waiting set")
+        self.assertEqual(self.store.get(job["id"])["state"], "running")
 
     def test_the_switch_is_off_until_it_is_written(self) -> None:
         claim_pool.SETTINGS_PATH.unlink()

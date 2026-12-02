@@ -187,6 +187,37 @@ class PlacementBoundTests(unittest.TestCase):
         self.assertTrue(attempts, "but the site still joins the tried set, so it cannot bounce")
         self.assertIn(self._row()["state"], ("failed", "accepted"))
 
+    def test_a_pool_job_is_never_ended_by_the_placement_bound(self) -> None:
+        """A job waiting for a claimant is not being placed: the sweep must leave it alone.
+
+        Both ways round: with the pool owning the job it keeps waiting even past the placement
+        ceiling, and with the pool off the same row fails — so this test bites.
+        """
+        from gateway import claim_pool
+
+        ceiling = float(concurrency.queue_wait_budget()["placement_wait_ceiling_seconds"])
+        self.worker._placement_wait_started[self.job["id"]] = time.time() - ceiling - 1
+        claim_pool.SETTINGS_PATH.write_text('{"enabled": true}', encoding="utf-8")
+        claim_pool.reset_for_tests()
+        self.addCleanup(claim_pool.reset_for_tests)
+        self.addCleanup(lambda: claim_pool.SETTINGS_PATH.unlink(missing_ok=True))
+        claim_pool._offer_cache[(str(self.job["model_id"]), "tts")] = (time.monotonic(), True)
+        with patch.object(self.store, "waiting_past", return_value=[self._row()]), \
+             patch("gateway.worker._next_machine", return_value=None) as moved, \
+             patch.object(fleet, "site_wait_reason", lambda pid, mid: "all Macs busy"):
+            self.worker._sweep_placement_bound()
+        self.assertEqual(moved.call_count, 0, "the placement path was never entered")
+        self.assertEqual(self._row()["state"], "accepted")
+
+        # The same row with the pool off does fail, so the guard is what spared it.
+        claim_pool.reset_for_tests()
+        claim_pool.SETTINGS_PATH.unlink()
+        with patch.object(self.store, "waiting_past", return_value=[self._row()]), \
+             patch("gateway.worker._next_machine", return_value=None), \
+             patch.object(fleet, "site_wait_reason", lambda pid, mid: "all Macs busy"):
+            self.worker._sweep_placement_bound()
+        self.assertEqual(self._row()["error_code"], "PLACEMENT_TIMEOUT")
+
 
 if __name__ == "__main__":
     unittest.main()
