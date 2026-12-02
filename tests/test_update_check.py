@@ -2,7 +2,10 @@
 import unittest
 from pathlib import Path
 
-SOURCE = (Path(__file__).resolve().parents[1] / "menubar" / "UpdateCheck.swift").read_text()
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = (ROOT / "menubar" / "UpdateCheck.swift").read_text()
+MAIN = (ROOT / "menubar" / "main.swift").read_text()
+FOOTER = (ROOT / "menubar" / "MainWindow.swift").read_text()
 
 
 class UpdateCheckTests(unittest.TestCase):
@@ -35,6 +38,14 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertIn('com.khupdater.launcher', SOURCE)
         self.assertNotIn('com.khupdater.app', SOURCE)
         self.assertIn('NSWorkspace.shared', SOURCE)
+
+    def test_a_blocked_updater_is_retried_and_the_line_can_clear(self):
+        # Owner, 2026-12-02: "why is it a stale message that doesn't resolve itself?"
+        self.assertIn("retryBlocked?()", SOURCE)
+        self.assertIn("func clearBlocked()", SOURCE)
+        self.assertIn("install-in-progress", MAIN)
+        self.assertIn("Timer.scheduledTimer", MAIN)
+        self.assertIn('"Check again"', FOOTER)
 
     def test_no_installer_or_shell(self):
         for forbidden in ('Process(', 'Process()', '/bin/sh', '/bin/bash', 'downloadTask', 'unzip', 'Archive('):

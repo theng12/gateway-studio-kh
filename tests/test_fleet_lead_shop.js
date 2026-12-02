@@ -30,7 +30,7 @@ const IDS = ['fleet-filter', 'fleet-location', 'fleet-search', 'fleet-status', '
   'fleet-facet-version', 'fleet-facet-network', 'fleet-filters', 'fleet-show-wrap',
   'fleet-machine-filters', 'fleet-filter-count', 'fleet-threshold-note', 'fleet-warning-settings',
   'fleet-tabs', 'fleet-drops', 'fleet-capacity', 'fleet-locations-wrap', 'fleet-locations-status',
-  'fleet-issues', 'fleet-machine-action-note', 'pmenu-x'];
+  'fleet-issues', 'fleet-machine-action-note', 'pmenu-x', 'fleet-status-chips', 'fleet-more-notes'];
 
 function harness(payload) {
   const nodes = new Map(IDS.map(id => [id, element()]));
@@ -75,24 +75,23 @@ test('the header leads with Not working, then the same buckets as chips', () => 
   ctx.__setPayload(PAYLOAD);
   vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
   const html = nodes.get('fleet-capacity').innerHTML;
-  assert.match(html, /class="fleet-lead-number">0</);   // every visible row is working
-  assert.match(html, /not working/);
-  assert.match(html, />4 working</);                    // two Main Macs + the two site rows
+  assert.match(html, /2 Macs · 2 working · 0 need attention/);
+  assert.match(nodes.get('fleet-status-chips').innerHTML, />Working<span class="n">2</);
 });
 
 test('Shops is hidden by default, the switch shows it, and the line says how many', () => {
   const { ctx, nodes } = harness(PAYLOAD);
   ctx.__setPayload(PAYLOAD);
   vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
-  assert.match(nodes.get('fleet-capacity').innerHTML, /2 machines from Shops hidden/);
+  assert.match(nodes.get('fleet-more-notes').innerHTML, /2 Macs from Shops hidden/);
   assert.deepEqual([...vm.runInContext('fleetMachineRowsFor(lastFleetPayload).map(m => m.machine)', ctx)],
     ['m1', 'm2'], 'only Main is in the table');
-  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 4,
-    'the header agrees with the rows: two Macs and the two site rows');
+  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 2,
+    'the header agrees with the rows: the two Main Macs');
   vm.runInContext("fleetToggleLocationHidden('shops')", ctx);
   assert.equal(vm.runInContext('fleetMachineRowsFor(lastFleetPayload).length', ctx), 4,
     'the switch shows them again');
-  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 6);
+  assert.equal(vm.runInContext("fleetCapacityCount(lastFleetPayload, 'working')", ctx), 4);
 });
 
 test('choosing a hidden location in the Location filter still shows its Macs', () => {

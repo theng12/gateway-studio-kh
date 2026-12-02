@@ -898,6 +898,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         updateStatusLine()
     }
 
+    /// Redraw the footer after the blocked state cleared on its own (the retry timer's call).
+    func refreshUpdateStatus() { updateStatusLine() }
+
     private func updateStatusLine() {
         var text: String
         switch GatewayController.shared.state {
@@ -920,6 +923,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let state = UpdateChecker.shared.state
         updateButton.image = NSImage(systemSymbolName: state == .checking ? "arrow.triangle.2.circlepath" : "arrow.clockwise", accessibilityDescription: "Check for Updates")
         updateButton.isEnabled = state != .checking
+        // When blocked, the same button is the owner's "check again": it retries the updater.
+        if case .blocked = state { updateButton.toolTip = "Check again" }
+        else { updateButton.toolTip = "Check for Updates" }
         switch state {
         case .upToDate: suffix = " · Up to date"
         case .available(let version):

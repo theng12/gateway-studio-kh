@@ -1720,6 +1720,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var studioHubItem: NSMenuItem!
     private var studioHubStartItem: NSMenuItem!
     private var studioHubRunning = false
+    /// Re-checks a blocked updater once a minute, so an "update blocked" line cannot outlive the
+    /// condition that caused it (owner, 2026-12-02).
+    private var sparkleRetryTimer: Timer?
 
     /// Quitting the app stops the gateway it started, unless asked otherwise.
     ///
@@ -1730,6 +1733,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// convenience it bought (Story Studio keeps working when the app is closed)
     /// is real, so it is one checkbox away in Settings — but the safe thing is now
     /// the default, and the app says which build is running either way.
+    /// Start the updater again if the reason it was blocked has gone. Returns true when it started.
+    ///
+    /// The shim ignores an install marker older than 15 minutes, so a fresh marker is a real
+    /// install in progress and there is nothing to retry. A blocked line that stays after the
+    /// install finishes is a false statement about this app (owner, 2026-12-02).
+    @discardableResult
+    private func retrySparkleStart() -> Bool {
+        let marker = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/kh-sparkle/install-in-progress")
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: marker.path),
+           let modified = attributes[.modificationDate] as? Date,
+           Date().timeIntervalSince(modified) < 15 * 60 {
+            return false
+        }
+        if kh_sparkle_start() == 0 {
+            NSLog("kh-sparkle: started after the block cleared")
+            UpdateChecker.shared.clearBlocked()
+            return true
+        }
+        let reason = String(cString: kh_sparkle_last_error())
+        NSLog("kh-sparkle: still refused: %@", reason)
+        UpdateChecker.shared.blocked("update blocked: " + reason)
+        return false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Quit takes the service down with it, Keep running setting or not: leaving the helper
         // behind strips the only icon while something still serves the port, and the next
@@ -1882,6 +1910,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let reason = String(cString: kh_sparkle_last_error())
             NSLog("kh-sparkle: refused: %@", reason)
             UpdateChecker.shared.blocked("update blocked: " + reason)
+        }
+        // **A blocked line is a fact that can expire.** The launcher's install marker is the usual
+        // cause; once it is gone, the updater starts and the footer says so without a relaunch.
+        UpdateChecker.shared.retryBlocked = { [weak self] in self?.retrySparkleStart() ?? false }
+        sparkleRetryTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            guard UpdateChecker.shared.isBlocked else { return }
+            if self?.retrySparkleStart() == true { MainWindow.shared.refreshUpdateStatus() }
         }
 
         // Editing shortcuts (⌘A/⌘C/⌘V/⌘X/⌘Z) are dispatched through the main

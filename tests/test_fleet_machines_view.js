@@ -104,6 +104,7 @@ function machine(overrides = {}) {
     machine: '1301', label: '1301', location: 'Blue Room', location_id: 'L1', network: 'A',
     state: 'ready', reachable: true, chip: 'Apple M4', memory_gb: 32, available_gb: 18.4,
     disk_free_gb: 61, disk_total_gb: 460, hub_version: '0.6.126', version_status: 'latest',
+    version_relation: 'match',
     history: history(), causes: [{ code: 'fine', text: 'Nothing wrong reported', evidence: null }],
     ...overrides,
   };
@@ -160,7 +161,7 @@ test('the Machines tab draws the native columns in the native order', async () =
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'in the owner\'s order');
   assert.match(html, />Ready</);
   assert.match(html, />Stable</);
-  assert.match(html, />Latest</);
+  assert.match(html, /Latest — 0\.6\.126/);
   assert.match(html, /61\.0 GB free/);
   assert.match(html, /18\.4 GB free/);
 });

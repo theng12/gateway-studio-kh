@@ -34,7 +34,7 @@ const IDS = ['fleet-filter', 'fleet-location', 'fleet-search', 'fleet-status', '
   'fleet-facet-version', 'fleet-facet-network', 'fleet-filters', 'fleet-show-wrap',
   'fleet-machine-filters', 'fleet-filter-count', 'fleet-threshold-note', 'fleet-warning-settings',
   'fleet-tabs', 'fleet-drops', 'fleet-capacity', 'fleet-locations-wrap', 'fleet-locations-status',
-  'fleet-issues', 'fleet-machine-action-note', 'pmenu-x'];
+  'fleet-issues', 'fleet-machine-action-note', 'pmenu-x', 'fleet-status-chips', 'fleet-more-notes'];
 
 function harness(payload) {
   const nodes = new Map(IDS.map(id => [id, element()]));
@@ -83,13 +83,14 @@ test('the lead says what it did not check, beside the other counts', () => {
   const { ctx, nodes } = harness(PAYLOAD);
   vm.runInContext('renderFleetCapacity(__p);', Object.assign(ctx, { __p: PAYLOAD }));
   const lead = nodes.get('fleet-capacity').innerHTML;
-  assert.match(lead, /fleet-lead-number">3</);   // three sites did not answer
-  assert.match(lead, /42 Macs not checked/);
-  assert.match(lead, />3 not answering</);
-  assert.doesNotMatch(lead, /not reporting/);
+  assert.match(lead, /3 Macs · 3 working · 0 need attention/);
+  const notes = nodes.get('fleet-more-notes').innerHTML;
+  assert.match(notes, /42 Macs not checked/);
+  assert.match(notes, /3 sites not answering/);
+  assert.doesNotMatch(notes, /not reporting/);
   // The tooltip names every silent site with its own cause and when it was last heard from.
-  assert.match(lead, /1100: no answer in time, last heard \d\d:\d\d/);
-  assert.match(lead, /1300: refused the connection, never heard from/);
+  assert.match(notes, /1100: no answer in time, last heard \d\d:\d\d/);
+  assert.match(notes, /1300: refused the connection, never heard from/);
 });
 
 test('a silent site is Not answering — never Offline — with its cause and last heard', () => {
@@ -130,9 +131,9 @@ test('a site that answers slowly is measured, not "not checked"', () => {
 test('the lead keeps the SSH-hidden line working beside the new count', () => {
   const { ctx, nodes } = harness(PAYLOAD);
   vm.runInContext('renderFleetCapacity(__p);', Object.assign(ctx, { __p: PAYLOAD }));
-  const lead = nodes.get('fleet-capacity').innerHTML;
-  assert.match(lead, /not answering/);
-  assert.match(lead, /Macs not checked/);
+  const notes = nodes.get('fleet-more-notes').innerHTML;
+  assert.match(notes, /not answering/);
+  assert.match(notes, /Macs not checked/);
 });
 
 // ---- 0.2.281: the roster survives a restart ---------------------------------------------------
@@ -148,7 +149,7 @@ test('a restart keeps the count: 4 not checked is exact, not "at least"', () => 
       sites_roster_unknown: 0 } };
   const { ctx, nodes } = harness(payload);
   vm.runInContext('renderFleetCapacity(__p);', Object.assign(ctx, { __p: payload }));
-  const lead = nodes.get('fleet-capacity').innerHTML;
+  const lead = nodes.get('fleet-more-notes').innerHTML;
   assert.match(lead, />4 Macs not checked</);
   assert.doesNotMatch(lead, /at least/);
   assert.doesNotMatch(lead, /no known Macs/);
@@ -162,7 +163,7 @@ test('a site with no known roster makes the count "at least" and names the unkno
       sites_roster_unknown: 1 } };
   const { ctx, nodes } = harness(payload);
   vm.runInContext('renderFleetCapacity(__p);', Object.assign(ctx, { __p: payload }));
-  const lead = nodes.get('fleet-capacity').innerHTML;
+  const lead = nodes.get('fleet-more-notes').innerHTML;
   assert.match(lead, /at least 4 Macs not checked/);
   assert.match(lead, /1 site with no known Macs/);
   assert.match(lead, /9999: no answer in time, never heard from — its Mac count is unknown/);
@@ -176,7 +177,7 @@ test('when nothing is known at all the lead says unknown, not zero', () => {
         just_finished: 0, offline: 0 } } };
   const { ctx, nodes } = harness(payload);
   vm.runInContext('renderFleetCapacity(__p);', Object.assign(ctx, { __p: payload }));
-  const lead = nodes.get('fleet-capacity').innerHTML;
+  const lead = nodes.get('fleet-more-notes').innerHTML;
   assert.match(lead, /Macs not checked: unknown/);
   assert.match(lead, /1 site with no known Macs/);
   assert.doesNotMatch(lead, />0 Macs not checked</);

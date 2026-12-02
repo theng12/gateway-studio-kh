@@ -22,7 +22,7 @@ final class SettingsSection: NSObject, AppSection {
     let refreshesAutomatically = false
 
     private var runtimeLabel: NSTextField!
-    private var appearanceControl: NSSegmentedControl!
+    private var appearanceControl: NSPopUpButton!
     private var appearanceDetail: NSTextField!
     private var dataLabel: NSTextField!
     private var portField: NSTextField!
@@ -111,13 +111,17 @@ final class SettingsSection: NSObject, AppSection {
         ], in: root)
 
         // ---- appearance
-        appearanceControl = NSSegmentedControl(labels: AppearanceMode.allCases.map(\.title),
-                                               trackingMode: .selectOne,
-                                               target: self, action: #selector(changeAppearance))
+        // One control, three plain choices (owner, 2026-12-02). The segmented pill clipped to two
+        // visible options and drew the unselected ones in a grey that read as disabled.
+        appearanceControl = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 180, height: 0),
+                                          pullsDown: false)
+        appearanceControl.addItems(withTitles: AppearanceMode.allCases.map(\.title))
+        appearanceControl.selectItem(at: AppearanceMode.allCases.firstIndex(of: .current) ?? 0)
+        appearanceControl.target = self
+        appearanceControl.action = #selector(changeAppearance)
         appearanceControl.setAccessibilityLabel("Appearance")
         appearanceDetail = PageKit.label(AppearanceMode.current.detail, .secondary,
                                          colour: .secondaryLabelColor, wrapping: true)
-        appearanceControl.selectedSegment = AppearanceMode.allCases.firstIndex(of: .current) ?? 0
         section("Appearance", [appearanceControl, appearanceDetail], in: root)
 
         // ---- API key
@@ -549,7 +553,7 @@ final class SettingsSection: NSObject, AppSection {
     // MARK: Actions
 
     @objc private func changeAppearance() {
-        let index = appearanceControl.selectedSegment
+        let index = appearanceControl.indexOfSelectedItem
         guard AppearanceMode.allCases.indices.contains(index) else { return }
         let mode = AppearanceMode.allCases[index]
         AppearanceMode.set(mode)

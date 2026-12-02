@@ -126,17 +126,17 @@ const OFFLINE_HUB = [{
   evidence: 'Its controller reached the Mac but found nothing listening on the Hub port (no_hub).',
 }];
 
-test('one list holds both sites and machines', async () => {
+test('the Groups list is one row a Mac; sites have their own tab', async () => {
   const ctx = context(payload(
     [machine(), machine({ machine: '1207', label: '1207' })],
     [{ id: 'L1', label: 'Blue Room', reachable: true, history: history(),
        causes: [{ code: 'fine', text: 'Nothing wrong reported' }] }]));
   await ctx.loadFleet();
   const html = ctx.nodes.get('fleet-body').innerHTML;
-  assert.match(html, /Blue Room/);
-  assert.match(html, />Site</);
   assert.match(html, /1301/);
   assert.match(html, /1207/);
+  assert.doesNotMatch(html, />Site</, 'a site is not a Mac and is not in this list');
+  assert.match(ctx.nodes.get('fleet-locations-wrap').innerHTML, /Blue Room/);
   // One grid, not one card per location wrapping its own Macs.
   assert.equal((html.match(/class="fleet-macs"/g) || []).length, 1);
 });
@@ -153,19 +153,15 @@ test('"Offline" leaves only the Macs that are offline', async () => {
   ctx.fleetSetFilter('offline');
   const html = ctx.nodes.get('fleet-body').innerHTML;
   assert.match(html, /1108/);
-  assert.doesNotMatch(html, /Blue Room 2/);   // a site is "Not answering", its own slice
   assert.doesNotMatch(html, /1301/);
 });
 
-test('"Not answering" is the slice for a site that did not answer', async () => {
-  const ctx = context(payload(
-    [machine()],
-    [{ id: 'L2', label: 'Blue Room 2', reachable: false, history: history({ online: false }),
-       causes: [{ code: 'controller_silent', text: 'The site answered nothing in time.', evidence: 'No answer within 6s.' }] }]));
+test('"Not answering" is the slice for a Mac its controller cannot reach', async () => {
+  const ctx = context(payload([machine({ machine: 'n1', label: 'n1', node_state: 'unreachable' })]));
   await ctx.loadFleet();
   ctx.fleetSetFilter('notanswering');
   const html = ctx.nodes.get('fleet-body').innerHTML;
-  assert.match(html, /Blue Room 2/);
+  assert.match(html, /n1/);
   assert.doesNotMatch(html, /1301/);
 });
 
@@ -192,7 +188,7 @@ test('an empty filter says how many were read instead of looking like an empty f
   ctx.fleetSetFilter('problematic');
   const html = ctx.nodes.get('fleet-body').innerHTML;
   assert.match(html, /Nothing matches/);
-  assert.match(html, /1 machine and site/);
+  assert.match(html, /1 Mac was read/);
 });
 
 test('sorting by drops puts the flappiest first', async () => {
@@ -314,7 +310,7 @@ test('the line under the list says how many rows are shown, and nothing else', a
     machine({ machine: 'b', label: 'b', history: history({ drops_day: 1, problematic: false }) }),
   ]));
   await ctx.loadFleet();
-  assert.match(ctx.nodes.get('fleet-summary').innerHTML, /2 machines and sites/);
+  assert.match(ctx.nodes.get('fleet-summary').innerHTML, /Updated/);
   ctx.fleetSetFilter('notworking');
   assert.match(ctx.nodes.get('fleet-summary').innerHTML, /0 of 2 shown/);
 });

@@ -44,7 +44,8 @@ function context(payload = null) {
     'fleet-threshold', 'fleet-machines-wrap', 'fleet-status', 'fleet-warnings', 'fleet-locations-wrap',
     'fleet-locations-status', 'fleet-models-wrap', 'fleet-models-status', 'fleet-jobs-wrap',
     'fleet-jobs-status', 'fleet-jobs-problems', 'fleet-tabs', 'fleet-search', 'fleet-location',
-    'fleet-drops', 'fleet-threshold-note', 'fleet-capacity']) nodes.set(id, element());
+    'fleet-drops', 'fleet-threshold-note', 'fleet-capacity', 'fleet-status-chips',
+    'fleet-more-notes']) nodes.set(id, element());
   const ctx = vm.createContext({
     document: {
       getElementById: id => nodes.get(id), querySelector: () => null, activeElement: null,
@@ -266,7 +267,7 @@ test('"N on slow Ethernet" is yellow, and so is the table status line', async ()
   d.summary.connections = { slow_ethernet: 2, slow_machines: ['a', 'b'], unmeasured: 0, total: 2 };
   const ctx = context(d);
   await ctx.loadFleet();
-  assert.match(ctx.nodes.get('fleet-capacity').innerHTML, /class="badge warn"[^>]*>2 on slow Ethernet/);
+  assert.match(ctx.nodes.get('fleet-more-notes').innerHTML, /class="badge warn"[^>]*>2 on slow Ethernet/);
   assert.match(ctx.nodes.get('fleet-status').innerHTML, /class="badge warn"[^>]*>2 on slow Ethernet/);
 });
 
@@ -275,12 +276,10 @@ test('a site cause is coloured by its own severity, and a down controller is red
     location({ reachable: false, error: 'timed out',
       causes: [cause('controller_silent', 'bad', 'The site\'s address answered nothing in time')] }),
   ]));
-  // The 0.2.256 Fleet pass made cards the default for Locations; this test reads the
-  // Locations table while the other tabs keep their own default.
+  // Sites live on the Locations tab; its table shows one state word and keeps the sentence in
+  // the tooltip (owner, 2026-11-18).
   ctx.fleetViewFor = tab => (tab === 'locations' ? 'table' : 'cards');
   await ctx.loadFleet();
-  assert.match(ctx.nodes.get(GROUPS).innerHTML,
-    /class="msg bad">Likely cause: The site&#39;s address answered nothing in time/);
   // The table shows one state word; the sentence moved into the cell's tooltip (owner, 2026-11-18).
   // Silence is "Not answering" in a warning colour, not "Offline" in red: the Macs behind a
   // silent site were not checked, not seen offline (0.2.280).
@@ -302,7 +301,7 @@ test('the header counts one status per row, from the same rows it lists', async 
     machine({ machine: 'a', label: 'zulu', reachable: false, state: 'offline',
       history: history({ online: false, offline_since: Math.floor(Date.now() / 1000) - 900 }),
       causes: [cause('asleep_or_off', 'bad', 'It is not answering at all')] }),
-    machine({ machine: 'b', label: 'yankee', version_status: 'behind' }),
+    machine({ machine: 'b', label: 'yankee', version_relation: 'older' }),
     machine({ machine: 'c', label: 'xray' }),
     machine({ machine: 'd', label: 'alpha' }),
     // Carried from its site's last answer: not measured now, so neither working nor broken.
@@ -316,7 +315,8 @@ test('the header counts one status per row, from the same rows it lists', async 
   assert.equal(ctx.fleetCapacityCount(d, 'behind'), 1);
   assert.equal(ctx.fleetCapacityCount(d, 'working'), 2);
   assert.equal(ctx.fleetCapacityCount(d, 'notchecked'), 1);
-  assert.match(ctx.nodes.get('fleet-capacity').innerHTML, /class="fleet-lead-number">2</);
+  assert.match(ctx.nodes.get('fleet-capacity').innerHTML,
+    /5 Macs · 2 working · 2 need attention · 1 not checked/);
 });
 
 test('the default order puts Not working first, then Not checked, then Working', async () => {
@@ -344,7 +344,7 @@ test('the default order puts Not working first, then Not checked, then Working',
 test('the Show dropdown offers the same buckets as the header, and each filters', async () => {
   const d = payload([
     machine({ machine: 'a', label: 'zulu', reachable: false, state: 'offline' }),
-    machine({ machine: 'b', label: 'yankee', version_status: 'behind' }),
+    machine({ machine: 'b', label: 'yankee', version_relation: 'older' }),
     machine({ machine: 'c', label: 'xray', workstation: { enabled: true } }),
     machine({ machine: 'd', label: 'alpha' }),
   ]);
@@ -370,21 +370,18 @@ test('the Show dropdown offers the same buckets as the header, and each filters'
   assert.doesNotMatch(shown(), /zulu|yankee/);
 });
 
-test('the line under the list keeps the capacity figures and the distinct-Mac note', async () => {
-  const d = payload([machine()]);
-  Object.assign(d.summary, { machines: 47, machines_online: 35, machines_distinct: 43,
-    machines_shared_across_locations: 4, workers_total: 364, workers_ready: 246 });
-  const ctx = context(d);
+test('the line under the list says how many Macs and when, and nothing else', async () => {
+  const ctx = context(payload([machine(), machine({ machine: 'b', label: 'b' })]));
   await ctx.loadFleet();
   const summary = ctx.nodes.get('fleet-summary').innerHTML;
-  assert.match(summary, /<b>246<\/b> of 364 workers ready/);
-  assert.match(summary, /43 distinct Macs · 4 rows on a second location/);
+  assert.match(summary, /Updated/);
+  assert.doesNotMatch(summary, /workers ready|distinct Mac|Queue|Macs/);
 });
 
-test('one Mac per location has no duplicate note, and an unstated worker count stays unknown', async () => {
+test('the line under the list carries no second vocabulary', async () => {
   const ctx = context(payload([machine()]));
   await ctx.loadFleet();
   const summary = ctx.nodes.get('fleet-summary').innerHTML;
-  assert.doesNotMatch(summary, /distinct Mac/);
-  assert.match(summary, /<b>\?<\/b> of \? workers ready/, 'unknown is "?", never 0');
+  assert.doesNotMatch(summary, /distinct Mac|workers ready|Queue|Macs/);
+  assert.match(summary, /Updated/);
 });

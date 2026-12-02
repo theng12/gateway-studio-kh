@@ -48,7 +48,7 @@ const FLEET_STATES = {
 function context(payload = null) {
   const nodes = new Map([
     ['fleet-body', element()], ['fleet-summary', element()], ['fleet-issues', element()],
-    ['fleet-capacity', element()],
+    ['fleet-capacity', element()], ['fleet-more-notes', element()],
   ]);
   const ctx = vm.createContext({
     document: { getElementById: id => nodes.get(id) },
@@ -146,7 +146,7 @@ test('the fleet summary counts and names the Macs on slow Ethernet', async () =>
     generated_at: Math.floor(Date.now() / 1000),
   });
   await ctx.loadFleet();
-  const html = ctx.nodes.get('fleet-capacity').innerHTML;
+  const html = ctx.nodes.get('fleet-more-notes').innerHTML;
   assert.match(html, /2 on slow Ethernet/);
   // The Macs are named in the tooltip: the point of the figure is which cable to replace.
   assert.match(html, /title="1301, 1304"/);
@@ -164,5 +164,5 @@ test('a fleet with no slow link draws no slow-Ethernet figure at all', async () 
     generated_at: Math.floor(Date.now() / 1000),
   });
   await ctx.loadFleet();
-  assert.doesNotMatch(ctx.nodes.get('fleet-capacity').innerHTML, /slow Ethernet/);
+  assert.doesNotMatch(ctx.nodes.get('fleet-more-notes').innerHTML, /slow Ethernet/);
 });

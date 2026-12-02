@@ -70,7 +70,7 @@ def activity(mid, state, completed, failed, median, limitation=None):
 def node(mid, state, *, address, version="0.6.126", seen=0, detail=None, studios=("voice",)):
     return {"id": mid, "name": mid, "state": state, "role": "agent", "address": address,
             "joined_at": NOW - 30 * DAY, "last_seen_at": NOW - seen, "credential_issued_at": NOW - 30 * DAY,
-            "has_credential": True, "version": version, "detail": detail,
+            "has_credential": True, "version": version, "app_version": version, "detail": detail,
             "studios": [{"id": s, "modality": s} for s in studios]}
 
 

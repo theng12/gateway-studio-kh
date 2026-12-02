@@ -33,7 +33,8 @@ const IDS = ['fleet-filter', 'fleet-sort', 'fleet-location', 'fleet-search', 'fl
   'fleet-facet-state', 'fleet-facet-issues', 'fleet-facet-version', 'fleet-facet-network',
   'fleet-filters', 'fleet-show-wrap', 'fleet-machine-filters', 'fleet-filter-count',
   'fleet-threshold-note', 'fleet-warning-settings', 'fleet-tabs', 'fleet-drops', 'fleet-capacity',
-  'fleet-locations-wrap', 'fleet-locations-status', 'fleet-issues'];
+  'fleet-locations-wrap', 'fleet-locations-status', 'fleet-issues',
+  'fleet-status-chips', 'fleet-more-notes'];
 
 function harness(payload) {
   const nodes = new Map(IDS.map(id => [id, element()]));
@@ -62,7 +63,8 @@ function machine(state, overrides = {}) {
 
 const PAYLOAD = {
   machines: [machine('working'), machine('working'), machine('ready'), machine('offline',
-    { reachable: false })],
+    { reachable: false }),
+    machine('ready', { machine: 'n1', label: 'n1', node_state: 'unreachable' })],
   locations: [
     { id: 'up', label: 'Up', reachable: true },
     { id: 'down1', label: 'Down one', reachable: false },
@@ -76,22 +78,19 @@ test('the header counts the list in the owner’s words, and nothing else', () =
   ctx.__setPayload(PAYLOAD);
   vm.runInContext('renderFleetCapacity(lastFleetPayload)', ctx);
   const html = nodes.get('fleet-capacity').innerHTML;
-  // Four machines and three sites are rows. 4 working (3 Macs + the site that answers),
-  // 3 not working (1 offline Mac + 2 sites that did not answer).
-  assert.match(html, /class="fleet-lead-number">3</);
-  assert.match(html, /not working/);
-  assert.match(html, />4 working</);
-  assert.match(html, />1 offline</);
-  assert.match(html, />2 not answering</);
-  assert.match(html, />0 behind on version</);
-  assert.match(html, />0 lite mode</);
-  assert.match(html, />0 not checked</);
+  // Five Macs: 3 working, 1 offline, 1 the controller cannot reach.
+  assert.match(html, /5 Macs · 3 working · 2 need attention/);
+  const chips = nodes.get('fleet-status-chips').innerHTML;
+  assert.match(chips, />Working<span class="n">3</);
+  assert.match(chips, />Not working<span class="n">2</);
+  assert.match(chips, />Offline<span class="n">1</);
+  assert.match(chips, />Not answering<span class="n">1</);
 });
 
 test('a machine behind on version reads differently from an offline one', () => {
   const { ctx } = harness(PAYLOAD);
   const behind = { ...PAYLOAD, machines: [
-    machine('ready', { machine: 'behind1', label: 'behind1', version_status: 'behind' }),
+    machine('ready', { machine: 'behind1', label: 'behind1', version_relation: 'older' }),
     machine('offline', { machine: 'gone1', label: 'gone1', reachable: false }),
   ], locations: [] };
   ctx.__setPayload(behind);
@@ -122,15 +121,15 @@ test('a chip filters the Groups list to exactly the rows it counted', () => {
   // Pressing the same chip again shows everything.
   vm.runInContext("fleetPickStatus('offline')", ctx);
   assert.equal(vm.runInContext('fleetFilter', ctx), 'all');
-  assert.equal(vm.runInContext('fleetVisible(fleetItems(lastFleetPayload)).length', ctx), 7);
+  assert.equal(vm.runInContext('fleetVisible(fleetBaseItems(lastFleetPayload)).length', ctx), 5);
 });
 
-test('a site that does not answer is its own slice, not "offline"', () => {
+test('a Mac the controller cannot reach is its own slice, not "offline"', () => {
   const { ctx } = harness(PAYLOAD);
   ctx.__setPayload(PAYLOAD);
   vm.runInContext("fleetPickStatus('notanswering')", ctx);
-  const rows = vm.runInContext('fleetVisible(fleetItems(lastFleetPayload))', ctx);
-  assert.deepEqual([...rows.map(item => item.row.label)], ['Down one', 'Down two']);
+  const rows = vm.runInContext('fleetVisible(fleetBaseItems(lastFleetPayload))', ctx);
+  assert.deepEqual([...rows.map(item => item.row.label)], ['n1']);
 });
 
 test('the default order puts Not working first, then Not checked, then Working', () => {

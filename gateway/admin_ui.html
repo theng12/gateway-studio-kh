@@ -527,6 +527,16 @@
     white-space: nowrap; }
   .fleet-card-actions { display: flex; gap: var(--s6); justify-content: flex-end; }
   .fleet-pane .ftable { min-width: 1020px; }
+  /* The Fleet page's whole header is one sentence; the buttons that filter it sit beside the
+     search box. Everything else is behind More. */
+  #fleet-capacity { padding: var(--s8) 0 var(--s4); }
+  .fleet-headline { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+  #fleet-status-chips { display: flex; flex-wrap: wrap; gap: var(--s6); align-items: center; }
+  #fleet-view-row, #fleet-bulk-row { display: flex; flex-direction: column; gap: var(--s6);
+    margin: var(--s8) 0; padding-top: var(--s8); border-top: 1px solid var(--line); }
+  #fleet-view-row .tabs { margin: 0; }
+  .fleet-more-notes { display: grid; gap: var(--s4); margin-top: var(--s8);
+    padding-top: var(--s8); border-top: 1px solid var(--line); }
   /* The two Fleet tables share the box instead of running past its edge: fixed widths, content
      wraps inside its own cell. At 768 they still scroll in their box (min-width). */
   #fleet-machines-wrap .ftable, #fleet-locations-wrap .ftable { table-layout: fixed; width: 100%; }
@@ -650,6 +660,10 @@
   .ftable .ft-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
   .ftable .ft-sub { color: var(--dim); font-size: 11px; }
   .ftable .ft-lead .badge { margin-left: var(--s4); }
+  /* Details is a quiet inline link beside the name, so a row is two lines, not three. */
+  .ft-details { font: inherit; font-size: 11px; color: var(--accent); background: none;
+    border: 0; padding: 0 0 0 var(--s6); cursor: pointer; }
+  .ft-details:hover { text-decoration: underline; }
   .ftable .cell-line { display: flex; align-items: center; gap: var(--s6); flex-wrap: wrap; }
   /* A short fact must not wrap into three lines while the wide columns have space: the native
      table gives each of these one line. Machine, Likely cause and the strip may wrap. */
@@ -901,23 +915,23 @@
       </div>
     </div>
     <div class="tabs" id="fleet-tabs" role="group" aria-label="Fleet section"></div>
-    <!-- One filter row over every tab, exactly where the native page puts it. Fixed markup, so
-         the 15 s poll redraws the list and never the control under the owner's hand. -->
+    <!-- The default screen, in the owner's words (2026-12-02): the answer, a search box, the status
+         chips, the list. Everything else is behind More. Fixed markup, so the 15 s poll redraws the
+         list and never the control under his hand. -->
     <div class="row" id="fleet-controls" style="flex-wrap:wrap;position:relative">
-      <input type="search" id="fleet-search" placeholder="Filter machines, models, jobs…"
-             autocomplete="off" aria-label="Filter machines, models, jobs">
-      <div class="tabs fleet-view-switch" id="fleet-view" role="group" aria-label="View"></div>
+      <input type="search" id="fleet-search" placeholder="Find a Mac…"
+             autocomplete="off" aria-label="Find a Mac">
+      <div class="row" id="fleet-status-chips" role="group" aria-label="Status"></div>
       <div class="spacer"></div>
-      <button type="button" class="sm" id="fleet-bulk-btn" aria-haspopup="true" aria-expanded="false"
-        onclick="toggleCardMenu(this, 'fleet-bulk')">Bulk actions…</button>
-      <div class="more-menu" id="pmenu-fleet-bulk" hidden>
-        <button type="button" class="sm" onclick="fleetEnableAutostartEverywhere(this)">Enable Auto-Start on all Macs</button>
-        <button type="button" class="sm" onclick="fleetEnableMacTrashEverywhere(this)">Turn on macOS Trash on all Macs that are off</button>
-        <button type="button" class="sm" onclick="fleetResetCounters(this)">Reset job counters…</button>
-      </div>
       <button type="button" class="sm" id="fleet-filters-btn" aria-haspopup="true" aria-expanded="false"
-        onclick="toggleFleetFilters()">Filters <span id="fleet-filter-count" class="badge" hidden></span></button>
+        onclick="toggleFleetFilters()">More… <span id="fleet-filter-count" class="badge" hidden></span></button>
       <div class="more-menu fleet-filters" id="fleet-filters" hidden style="left:auto;right:0;top:calc(100% + 4px)">
+        <div id="fleet-view-row"><b>View</b><div class="tabs fleet-view-switch" id="fleet-view" role="group" aria-label="View"></div></div>
+        <div id="fleet-bulk-row"><b>All Macs</b>
+          <button type="button" class="sm" onclick="fleetEnableAutostartEverywhere(this)">Turn on Auto-Start everywhere</button>
+          <button type="button" class="sm" onclick="fleetEnableMacTrashEverywhere(this)">Turn on macOS Trash on Macs that are off</button>
+          <button type="button" class="sm" onclick="fleetResetCounters(this)">Reset job counters…</button>
+        </div>
         <div id="fleet-show-wrap">
           <label>Show <select id="fleet-filter" onchange="fleetSetFilter(this.value)"></select></label>
           <label>Sort <select id="fleet-sort" title="Orders Groups, Locations and the Machines table — a column header on Machines takes over from it"
@@ -938,13 +952,14 @@
         </div>
         <label>Location <select id="fleet-location" aria-label="Location" onchange="fleetSetLocation(this.value)"></select></label>
         <button type="button" class="sm" onclick="fleetClearFacets()">Reset filters</button>
+        <div id="fleet-more-notes" class="fleet-more-notes"></div>
       </div>
     </div>
 
-    <!-- One line above every pane: what the fleet is doing now, and each number filters. -->
+    <!-- The one line: how many Macs, working, need attention. Nothing else. -->
     <div class="row stat" id="fleet-capacity" aria-live="polite"></div>
 
-    <!-- Groups: the one list the browser page has always drawn, Macs and sites together. -->
+    <!-- Groups: one row a Mac, Not working first. Sites live on their own tab. -->
     <div class="fleet-pane" id="fleet-pane-groups">
       <div class="row stat" id="fleet-summary"></div>
       <div id="fleet-body"><div class="empty">Reading the fleet…</div></div>
@@ -954,31 +969,36 @@
     <div class="fleet-pane" id="fleet-pane-machines" hidden>
       <div class="stat" id="fleet-status"></div>
       <div class="row" id="fleet-active-filters" aria-live="polite"></div>
-      <div id="fleet-warnings"></div>
-      <div id="fleet-warning-settings"></div>
-      <div class="row" id="fleet-threshold">
-        <span>Problematic =</span>
-        <select id="fleet-drops" aria-label="Drops in 24 hours" onchange="saveFleetThreshold()"></select>
-        <span>or more drops in 24 hours</span>
-        <span id="fleet-threshold-note" role="status" aria-live="polite"></span>
-      </div>
       <div id="fleet-machine-action-note" role="status" aria-live="polite"></div>
-      <details class="card" id="fleet-bulk-priority">
-        <summary>Apply one work order to several Macs</summary>
-        <p class="hint">Choose a Mac to read its available work, then choose which Macs receive the order.</p>
-        <div class="row"><label>Read work kinds from <select id="fleet-bulk-source"></select></label>
-          <button type="button" onclick="fleetBulkPriorityOpen(this)">Make work order</button></div>
-      </details>
-      <!-- Remote final rendering: one switch per Mac that publishes the final-render worker. Read when
-           opened, so a Mac nobody asked about costs nothing. -->
-      <details class="card" id="fleet-render-card">
-        <summary>Remote final rendering</summary>
-        <p class="hint">Choose which Macs may render final videos for Story Studio. The switch is kept here and
-          relayed to that Mac's Studio Hub; a Mac renders only when it is switched on here <b>and</b> its own Hub
-          has confirmed it accepts unqualified work.</p>
-        <div class="row"><button type="button" onclick="loadFleetRender()">Read the Macs</button></div>
-        <div id="fleet-render-note" role="status" aria-live="polite"></div>
-        <div id="fleet-render-body"><div class="empty">Choose “Read the Macs” to list them.</div></div>
+      <!-- Every tool that is not the status list lives here, collapsed: warnings, the flapping
+           threshold, work orders and final rendering. The list is what the page is for. -->
+      <details class="card" id="fleet-tools">
+        <summary>More tools</summary>
+        <div id="fleet-warnings"></div>
+        <div id="fleet-warning-settings"></div>
+        <div class="row" id="fleet-threshold">
+          <span>Problematic =</span>
+          <select id="fleet-drops" aria-label="Drops in 24 hours" onchange="saveFleetThreshold()"></select>
+          <span>or more drops in 24 hours</span>
+          <span id="fleet-threshold-note" role="status" aria-live="polite"></span>
+        </div>
+        <details class="card" id="fleet-bulk-priority">
+          <summary>Apply one work order to several Macs</summary>
+          <p class="hint">Choose a Mac to read its available work, then choose which Macs receive the order.</p>
+          <div class="row"><label>Read work kinds from <select id="fleet-bulk-source"></select></label>
+            <button type="button" onclick="fleetBulkPriorityOpen(this)">Make work order</button></div>
+        </details>
+        <!-- Remote final rendering: one switch per Mac that publishes the final-render worker. Read when
+             opened, so a Mac nobody asked about costs nothing. -->
+        <details class="card" id="fleet-render-card">
+          <summary>Remote final rendering</summary>
+          <p class="hint">Choose which Macs may render final videos for Story Studio. The switch is kept here and
+            relayed to that Mac's Studio Hub; a Mac renders only when it is switched on here <b>and</b> its own Hub
+            has confirmed it accepts unqualified work.</p>
+          <div class="row"><button type="button" onclick="loadFleetRender()">Read the Macs</button></div>
+          <div id="fleet-render-note" role="status" aria-live="polite"></div>
+          <div id="fleet-render-body"><div class="empty">Choose “Read the Macs” to list them.</div></div>
+        </details>
       </details>
       <div class="tablewrap" id="fleet-machines-wrap"></div>
     </div>
@@ -4576,10 +4596,10 @@ function placeMenuUnderButton(menu, button) {
 }
 document.addEventListener?.('click', event => {
   // Every control whose own click opens a .more-menu must be exempt here, or the document
-  // handler closes the menu again in the same click. The bulk bar's button is not inside an
+  // handler closes the menu again in the same click. The Fleet More button is not inside an
   // .overflow wrapper, so it is named.
   if (event.target.closest('.more-menu') || event.target.closest('#more-btn')
-      || event.target.closest('#fleet-filters-btn') || event.target.closest('#fleet-bulk-btn')
+      || event.target.closest('#fleet-filters-btn')
       || event.target.closest('.overflow')) return;
   closeMenus();
 });
@@ -7665,8 +7685,9 @@ function fleetMac(m) {
   const cur = m.current || null;
   const doing = cur ? [cur.studio, String(cur.model || '').split('/').pop(), cur.started_at ? 'started ' + ago(cur.started_at) : '']
     .filter(Boolean).join(' · ') : '';
-  const version = m.hub_version
-    ? 'Hub ' + m.hub_version + (m.version_status && m.version_status !== 'latest' ? ` (${m.version_status})` : '') : '';
+  const version = (m.app_version || m.hub_version)
+    ? 'Hub ' + (m.app_version || m.hub_version)
+      + (m.version_relation === 'older' ? ' (behind)' : '') : '';
   const inv = m.developer_gate_inventory || null;
   const gateTools = fleetGateToolsSummary(inv);
   const gateSpace = fleetGateSpaceSummary(inv);
@@ -7881,7 +7902,14 @@ function fleetBucket(item) {
     return { key: 'notworking', why: 'Not answering', word: 'Not working', health: 'bad' };
   if (state === 'needs_attention')
     return { key: 'notworking', why: 'Problem', word: 'Not working', health: 'warn' };
-  if (String(row.version_status || '').toLowerCase() === 'behind')
+  // **The Mac's own version, compared to the Hub version this Gateway targets** (`version_relation`
+  // comes from the same `hub_version_relation` the site row uses). A Mac that answered and stated
+  // no version is an old build — only this release's builds report one — so it is behind, with the
+  // plain reason. A silence is not a version: an unreachable Mac already left above as Offline.
+  const stated = row.app_version || row.hub_version || '';
+  const relation = String(row.version_relation || '').toLowerCase();
+  const heard = row.reachable === true || (!!state && state !== 'offline');
+  if (relation === 'older' || (heard && !stated))
     return { key: 'notworking', why: 'Behind on version', word: 'Not working', health: 'warn' };
   // No state and no reachability is not measured: unknown, never "Working".
   if (!state && row.reachable !== true) return { key: 'notchecked', word: 'Not checked', health: '' };
@@ -8089,23 +8117,24 @@ function fleetConnectionTooltip(c) {
 
 // The Version badge against the newest release this Gateway published.
 function fleetVersionBadge(m, summary) {
-  const status = String(m.version_status || '').toLowerCase();
-  const mine = m.hub_version || 'an unstated version';
-  const latest = summary && summary.hub_latest;
-  const newest = latest ? `Studio Hub ${latest}` : 'the newest release';
-  switch (status) {
-    case 'latest':
-      return { text: 'Latest', health: 'ok', tip: `Studio Hub ${mine}: the newest release this Gateway published.` };
-    case 'updating':
-      return { text: 'Updating…', health: 'info', tip: `Studio Hub ${mine}. Its controller holds ${newest}; the Mac installs it by itself as soon as it is idle.` };
-    case 'behind':
-      return { text: `Behind — ${m.hub_version || '?'}`, health: 'warn',
-        tip: `Studio Hub ${mine}, behind ${newest}, and not updating by itself. Open Studio Hub on that Mac.` };
-    case 'unknown':
+  const relation = String(m.version_relation || '').toLowerCase();
+  const stated = m.app_version || m.hub_version || '';
+  const target = summary && summary.hub_latest ? `Studio Hub ${summary.hub_latest}` : 'this Gateway';
+  if (!stated) {
+    if (m.reachable === false) {
       return { text: 'Unknown', health: '', tip: 'This Mac is not answering, so its version is not known.' };
-    default:
-      return null;
+    }
+    return { text: 'Not reported', health: 'warn',
+      tip: 'This Mac answered but does not report a version — a build older than the one that does.' };
   }
+  if (relation === 'older') {
+    return { text: `Behind — ${stated}`, health: 'warn',
+      tip: `Version ${stated}, older than ${target}. Update it.` };
+  }
+  if (relation === 'match') {
+    return { text: `Latest — ${stated}`, health: 'ok', tip: `Version ${stated}: the version ${target} targets.` };
+  }
+  return { text: stated, health: '', tip: `Version ${stated}, reported by this Mac.` };
 }
 
 function fleetBadge(text, health) {
@@ -8231,7 +8260,9 @@ function fleetMachineSortValue(key, m) {
     case 'seen': return fleetLastSeenEpoch(m);
     case 'week': return (m.history && m.history.drops_day != null) ? m.history.drops_day : null;
     case 'cause': return fleetCauseRank(m);
-    case 'version': return ({ behind: 0, unknown: 1, updating: 2, latest: 3 })[m.version_status] ?? 4;
+    case 'version':
+      return ({ older: 0, match: 2, newer: 3 })[String(m.version_relation || '').toLowerCase()]
+        ?? (m.app_version || m.hub_version ? 1 : 4);
     case 'disk': return fleetDiskFree(m);
     case 'memory': return m.available_gb ?? null;
     case 'network': return fleetConnectionSort(m.connection);
@@ -8378,8 +8409,9 @@ function fleetMachineRow(m) {
     ? { text: '—', health: '', tip: 'Not observed in this read — this row is from its site\'s last answer, so there is no fresh verdict.' }
     : fleetVerdict(m.history, fleetOfflineMachine(m));
   const version = carried ? null : fleetVersionBadge(m, lastFleetPayload && lastFleetPayload.summary);
-  const versionCaption = carried ? (m.hub_version ? `as of ${esc(m.state_text || 'last report')}` : '')
-    : version && m.hub_version && !version.text.includes(m.hub_version) ? m.hub_version : '';
+  const versionCaption = carried ? (m.app_version || m.hub_version ? `as of ${esc(m.state_text || 'last report')}` : '')
+    : version && (m.app_version || m.hub_version) && !version.text.includes(m.app_version || m.hub_version)
+      ? (m.app_version || m.hub_version) : '';
   const cause = carried ? '—' : (fleetCauseLine(m.causes) || '—');
   const causeTip = carried ? '' : fleetCauseTooltip(m.causes);
   const diskFree = fleetDiskFree(m);
@@ -8405,8 +8437,8 @@ function fleetMachineRow(m) {
         ? `<div class="ft-sub hint">Not checked in since ${new Date((m.attention_measured_at || 0) * 1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</div>`
         : ''}</div></td>
     <td class="nowrap" data-label="Version"><div>${carried
-      ? esc(m.hub_version || '—')
-      : (version ? fleetBadge(version.text, version.health) : esc(m.hub_version || '—'))}${
+      ? esc(m.app_version || m.hub_version || '—')
+      : (version ? fleetBadge(version.text, version.health) : esc(m.app_version || m.hub_version || '—'))}${
       versionCaption ? `<div class="ft-sub">${versionCaption}</div>` : ''}</div></td>
     <td class="nowrap" data-label="Disk free"><div>${carried || m.reachable === false ? '—'
       : `${esc(fleetGb(diskFree) + ' free')}${fleetMeter(fleetFraction(diskFree, fleetDiskTotal(m)), fleetDiskHealth(m))}`}${
@@ -10541,18 +10573,21 @@ const FLEET_BUCKET_CHIPS = [
   ['notanswering', 'Not answering'], ['behind', 'Behind on version'],
   ['lite', 'Lite mode'], ['notchecked', 'Not checked'],
 ];
+// The order the status buttons are drawn in. All, Working and Not working always show; a reason
+// with nothing in it is not drawn at all — a screen of zeroes is the clutter being removed.
+const FLEET_CHIP_ORDER = [['all', 'All'], ...FLEET_BUCKET_CHIPS];
 let fleetSitesDownOnly = false;  // the Locations tab's "did not answer" switch
 
-// The rows the header counts: what the location filter and the hidden-location switch allow,
-// before any status filter.
+// The rows the page lists and counts: **Macs only** (2026-12-02 — sites have their own tab), what
+// the location filter and the hidden-location switch allow, before any status filter.
 function fleetBaseItems(d) {
-  return fleetItems(d).filter(item => fleetInLocation(item.row) && fleetShowsMachine(item.row));
+  return (d.machines || []).map(m => ({ kind: 'machine', row: m,
+    label: m.label || m.machine, site: m.location || '' }))
+    .filter(item => fleetInLocation(item.row) && fleetShowsMachine(item.row));
 }
 
 function fleetCapacityCount(d, key) {
-  const base = fleetBaseItems(d);
-  if (key === 'notworking') return base.filter(item => fleetBucket(item).key === 'notworking').length;
-  return base.filter(item => fleetBucketMatches(item, key)).length;
+  return fleetBaseItems(d).filter(item => fleetBucketMatches(item, key)).length;
 }
 
 function fleetPulseKeyFor(machine) {
@@ -10560,58 +10595,67 @@ function fleetPulseKeyFor(machine) {
   return String(machine.state || '').toLowerCase() || (machine.reachable === true ? 'ready' : 'unknown');
 }
 
+// **The whole header is one line.** Owner, 2026-12-02: "33 Macs · 21 working · 12 need attention —
+// nothing else in the header." The status buttons sit beside the search box; every other figure
+// (hidden rows, removals, sites with no roster, slow links) is behind More, still true and still
+// reachable.
 function renderFleetCapacity(d) {
   const host = document.getElementById('fleet-capacity');
   if (!host) return;
   fleetHiddenSet(d);
+  const base = fleetBaseItems(d);
+  const working = fleetCapacityCount(d, 'working');
   const notWorking = fleetCapacityCount(d, 'notworking');
-  const chips = FLEET_BUCKET_CHIPS.map(([key, label]) => {
-    const count = fleetCapacityCount(d, key);
-    return `<button type="button" class="sm" data-capacity="${esc(key)}" aria-pressed="${fleetFilter === key}"
-      onclick="fleetPickStatus('${esc(key)}')">${count} ${esc(label.toLowerCase())}</button>`;
-  }).join('<span class="dim"> · </span>');
-  // **What this read did not check.** A site that did not answer contributes no machine rows;
-  // before 0.2.280 its Macs left the headline without a word, so a slow fan-out read as a
-  // smaller fleet (owner's Fleet, 2026-11-18: 29 online became 8 with three sites timing out).
-  const notChecked = Number((d.summary || {}).machines_not_checked || 0);
+  const notChecked = fleetCapacityCount(d, 'notchecked');
+  const line = [`${base.length} Mac${base.length === 1 ? '' : 's'}`, `${working} working`,
+    `${notWorking} need attention`];
+  if (notChecked) line.push(`${notChecked} not checked`);
+  host.innerHTML = `<span class="fleet-headline">${esc(line.join(' · '))}</span>`;
+
+  const chips = document.getElementById('fleet-status-chips');
+  if (chips) {
+    chips.innerHTML = FLEET_CHIP_ORDER
+      .map(([key, label]) => ({ key, label, n: key === 'all' ? base.length : fleetCapacityCount(d, key) }))
+      .filter(chip => ['all', 'working', 'notworking'].includes(chip.key) || chip.n > 0)
+      .map(chip => `<button type="button" class="chip" data-status="${esc(chip.key)}"
+        aria-pressed="${fleetFilter === chip.key}" onclick="fleetPickStatus('${esc(chip.key)}')"
+        >${esc(chip.label)}${chip.key === 'all' ? '' : `<span class="n">${chip.n}</span>`}</button>`).join('');
+  }
+
+  const notes = document.getElementById('fleet-more-notes');
+  if (!notes) return;
+  const parts = [];
+  const hiddenCount = fleetHiddenMachines(d);
+  const hiddenNames = [...(fleetHiddenLocations || [])].map(id =>
+    ((d.locations || []).find(L => String(L.id) === id) || {}).label || id).join(', ');
+  if (hiddenCount) parts.push(`${hiddenCount} Mac${hiddenCount === 1 ? '' : 's'} from ${esc(hiddenNames)} hidden
+    <button type="button" class="sm" onclick="fleetShowAllLocations()">show</button>`);
+  const removed = d.removed || [];
+  const removedOlder = Number(d.removed_older || 0);
+  if (removed.length) parts.push(`${removed.length}${removedOlder ? ` of ${removed.length + removedOlder}` : ''}
+    removed here, still registered on ${removed.length === 1 ? 'its' : 'their'} site: ` + removed.map(entry =>
+      `<b>${esc(entry.label || entry.machine_id)}</b> <button type="button" class="sm"
+       onclick="fleetUndoRemove('${esc(entry.controller_id)}','${esc(entry.machine_id)}')">Undo</button>`).join(' · '));
+  const unreported = Number((d.summary || {}).machines_not_checked || 0);
   const rosterUnknown = Number((d.summary || {}).sites_roster_unknown || 0);
-  // One fault that looks healthy everywhere else, so it stays named in the header.
-  const slow = (d.summary && d.summary.connections && d.summary.connections.slow_ethernet > 0)
-    ? `<span class="dim"> · </span><span class="badge warn" title="${esc((d.summary.connections.slow_machines || []).join(', '))}">${d.summary.connections.slow_ethernet} on slow Ethernet</span>` : '';
-  const notCheckedWhy = (d.locations || []).filter(L => L.reachable === false).map(L => {
+  const why = (d.locations || []).filter(L => L.reachable === false).map(L => {
     const heard = fleetSiteLastHeard(L);
     const known = (L.node_summary && L.node_summary.total != null) || (L.nodes || []).length;
     return `${L.label || L.id}: ${fleetSiteCauseWord(L)}, ${heard ? `last heard ${heard}` : 'never heard from'}`
       + (known ? '' : ' — its Mac count is unknown');
   }).join('\n');
-  const hiddenCount = fleetHiddenMachines(d);
-  const hiddenNames = [...(fleetHiddenLocations || [])].map(id =>
-    ((d.locations || []).find(L => String(L.id) === id) || {}).label || id).join(', ');
-  const hiddenWorking = (d.machines || []).filter(m => fleetLocationHidden(m.location_id)
-    && fleetBucket({ kind: 'machine', row: m }).key === 'working').length;
-  const removed = d.removed || [];
-  const removedOlder = Number(d.removed_older || 0);
-  host.innerHTML = `<div class="fleet-lead">
-    <div class="fleet-lead-now">
-      <span class="fleet-lead-number">${esc(notWorking)}</span>
-      <span class="fleet-lead-word">not working</span>
-    </div>
-    <div class="fleet-lead-split">${chips}${slow}${notChecked || rosterUnknown
-      ? `<span class="dim"> · </span><span class="fleet-lead-notchecked" title="${esc(notCheckedWhy)}">${notChecked
-        ? `${rosterUnknown ? 'at least ' : ''}${notChecked} Mac${notChecked === 1 ? '' : 's'} not checked`
-        : 'Macs not checked: unknown'}</span>` : ''}${rosterUnknown
-      ? `<span class="dim"> · </span><span class="fleet-lead-notchecked" title="${esc(notCheckedWhy)}">${rosterUnknown} site${rosterUnknown === 1 ? '' : 's'} with no known Macs</span>` : ''}${hiddenCount
-      ? `<span class="dim"> · </span><span class="dim">${hiddenCount} machin${hiddenCount === 1 ? 'e' : 'es'} from ${esc(hiddenNames)} hidden${hiddenWorking ? ` (${hiddenWorking} working)` : ''} — </span><button type="button" class="sm" onclick="fleetShowAllLocations()">show</button>` : ''}</div>
-    ${fleetFilter !== 'all' ? `<div class="fleet-lead-foot"><span class="dim">Showing ${fleetVisible(fleetItems(d)).length} ${
-      esc((FLEET_FILTERS.find(f => f[0] === fleetFilter) || [, fleetFilter])[1]).toLowerCase()}</span>
-      <button type="button" class="sm" onclick="fleetPickStatus('${esc(fleetFilter)}')">Show all</button></div>` : ''}
-    ${removed.length ? `<div class="fleet-lead-foot"><span class="dim">${removed.length}${removedOlder
-      ? ` of ${removed.length + removedOlder}` : ''} removed here, still registered on ${removed.length === 1 ? 'its' : 'their'} site:</span> ${
-      removed.map(entry => `<b>${esc(entry.label || entry.machine_id)}</b> <button type="button" class="sm"
-        onclick="fleetUndoRemove('${esc(entry.controller_id)}','${esc(entry.machine_id)}')">Undo</button>`).join(' · ')}${removedOlder
-      ? ` <span class="dim">Older entries are not shown; every one is still recorded and still refused.</span>` : ''}</div>` : ''}
-  </div>`;
-  host.hidden = false;
+  const sitesDown = (d.locations || []).filter(L => L.reachable === false).length;
+  if (unreported || rosterUnknown) parts.push(`<span title="${esc(why)}">${unreported
+    ? `${rosterUnknown ? 'at least ' : ''}${unreported} Mac${unreported === 1 ? '' : 's'} not checked`
+    : 'Macs not checked: unknown'}${rosterUnknown
+    ? ` · ${rosterUnknown} site${rosterUnknown === 1 ? '' : 's'} with no known Macs` : ''}</span>`);
+  if (sitesDown) parts.push(`<span title="${esc(why)}">${sitesDown} site${sitesDown === 1 ? '' : 's'} not answering
+    — the Macs on ${sitesDown === 1 ? 'it' : 'them'} are listed as not checked.</span>`);
+  const slow = d.summary && d.summary.connections && d.summary.connections.slow_ethernet > 0
+    ? `<span class="badge warn" title="${esc((d.summary.connections.slow_machines || []).join(', '))}"
+       >${d.summary.connections.slow_ethernet} on slow Ethernet</span>` : '';
+  if (slow) parts.push(slow);
+  notes.innerHTML = parts.map(part => `<div class="ft-sub">${part}</div>`).join('');
 }
 
 function fleetPickLocation(locationId) {
@@ -11046,7 +11090,7 @@ function fleetFacetMatches(m) {
     const kinds = fleetMachineIssueKinds(m);
     for (const kind of fleetFacetIssue) if (!kinds.has(kind)) return false;
   }
-  if (fleetFacetVersion && String(m.hub_version || '') !== fleetFacetVersion) return false;
+  if (fleetFacetVersion && String(m.app_version || m.hub_version || '') !== fleetFacetVersion) return false;
   if (fleetFacetNetwork && fleetMachineNetworkKind(m) !== fleetFacetNetwork) return false;
   return true;
 }
@@ -11071,7 +11115,7 @@ function fleetFacetRows(d, group) {
       const kinds = fleetMachineIssueKinds(m);
       for (const kind of fleetFacetIssue) if (!kinds.has(kind)) return false;
     }
-    if (fleetFacetVersion && String(m.hub_version || '') !== fleetFacetVersion) return false;
+    if (fleetFacetVersion && String(m.app_version || m.hub_version || '') !== fleetFacetVersion) return false;
     if (fleetFacetNetwork && fleetMachineNetworkKind(m) !== fleetFacetNetwork) return false;
     return true;
   });
@@ -11546,11 +11590,14 @@ function fleetGroupRow(item) {
   const key = `${site ? 's' : 'm'}:${row.machine || row.id || row.label || ''}`;
   const openId = site ? (row.id || '') : (row.machine || '');
   const carried = row.last_known === true;
+  const versionText = row.app_version ? `Version ${row.app_version}`
+    : bucket.why === 'Behind on version' ? 'Version not reported — too old to report it'
+      : bucket.key === 'working' ? 'Version not reported' : '';
   return `<tr${carried ? ' class="fleet-last-known"' : ''}>
-    <td class="ft-lead" data-label="${site ? 'Site' : 'Machine'}"><div class="ft-name" title="${esc(name)}">${esc(name)}</div>
-      ${!site && row.location ? `<div class="ft-sub" title="${esc(row.location)}">${esc(row.location)}</div>` : ''}
-      ${carried ? '' : `<div><button type="button" class="sm ft-details" aria-expanded="false"
-        onclick="fleetToggleMachineDetails(this)">Details…</button></div>`}</td>
+    <td class="ft-lead" data-label="${site ? 'Site' : 'Machine'}"><div class="ft-name" title="${esc(name)}">${esc(name)}${
+      !carried ? ` <button type="button" class="ft-details" aria-expanded="false"
+        onclick="fleetToggleMachineDetails(this)">Details…</button>` : ''}</div>
+      ${!site && row.location ? `<div class="ft-sub" title="${esc(row.location)}">${esc(row.location)}</div>` : ''}</td>
     <td class="nowrap" data-label="Status"><div>${fleetBadge(fleetBucketWord(bucket), bucket.health)}</div>
       ${carried && row.state_text ? `<div class="ft-sub">${esc(row.state_text)}</div>` : ''}</td>
     <td data-label="Actions"><div class="row">
@@ -11562,7 +11609,8 @@ function fleetGroupRow(item) {
           <button type="button" data-fleet-key="${esc(key)}" onclick="fleetShowDetails(this)">Details</button>
         </div></span></div></td></tr>${carried ? '' : `
   <tr class="fleet-detail-row" hidden><td colspan="3"><div class="fleet-detail-body">
-    <div class="ft-sub">Health ${fleetBadge(verdict.text, verdict.health)}${seen ? ` · Seen ${esc(seen)}` : ''}${
+    <div class="ft-sub">${versionText ? `${esc(versionText)} · ` : ''}Health ${fleetBadge(verdict.text, verdict.health)}${
+      seen ? ` · Seen ${esc(seen)}` : ''}${
       cause ? ` · <span title="${esc(fleetCauseTooltip(row.causes))}"
         style="${fleetCauseStyle(fleetCauseHealth(row.causes, row))}">${esc(cause)}</span>` : ''}</div>
     ${verdict.tip ? `<div class="ft-sub hint">${esc(verdict.tip)}</div>` : ''}
@@ -11592,19 +11640,19 @@ function fleetCardDetails(button) {
 }
 
 function renderFleetGroups(d) {
-  const items = fleetItems(d);
+  const items = fleetBaseItems(d);
   const visible = fleetVisible(items);
   const body = document.getElementById('fleet-body');
   if (body) {
-    const read = `${items.length} machine${items.length === 1 ? '' : 's'} and site${items.length === 1 ? '' : 's'}`;
+    const read = `${items.length} Mac${items.length === 1 ? '' : 's'}`;
     const empty = items.length === 0
-      ? '<div class="empty">No Macs or sites have been added yet. '
+      ? '<div class="empty">No Macs have joined yet. '
         + '<button class="sm" type="button" onclick="selectFleetTab(\'locations\')">Add a location</button></div>'
       : `<div class="empty">Nothing matches “${esc((FLEET_FILTERS.find(f => f[0] === fleetFilter) || [])[1] || fleetFilter)}”
-         — ${read} were read. <button class="sm" type="button" onclick="fleetClearFilters()">Show all</button></div>`;
+         — ${read} ${items.length === 1 ? 'was' : 'were'} read. <button class="sm" type="button" onclick="fleetClearFilters()">Show all</button></div>`;
     body.innerHTML = visible.length
       ? (fleetViewFor('groups') === 'table'
-        ? `<div class="tablewrap"><table class="ftable"><thead><tr><th>Machine or site</th>
+        ? `<div class="tablewrap"><table class="ftable"><thead><tr><th>Mac</th>
            <th>Status</th><th>Actions</th></tr></thead>
            <tbody>${visible.map(fleetGroupRow).join('')}</tbody></table></div>`
         : `<div class="fleet-macs">${visible.map(fleetCard).join('')}</div>`)
@@ -11619,21 +11667,9 @@ function renderFleetGroups(d) {
 // status, and when the read happened. The bucket counts live in the one header above the panes
 // (`renderFleetCapacity`), so there is exactly one place to read them and no second vocabulary.
 function fleetSummaryHtml(d, shown) {
-  const s = d.summary || {}, q = d.gateway_queue || {};
   const total = fleetBaseItems(d).length;
-  const label = fleetFilter === 'all'
-    ? `${total} machine${total === 1 ? '' : 's'} and site${total === 1 ? '' : 's'}`
-    : `${shown} of ${total} shown`;
-  const shared = Number(s.machines_shared_across_locations || 0);
-  const facts = [
-    s.workers_total != null ? `<b>${s.workers_ready ?? 0}</b> of ${s.workers_total} workers ready`
-      : '<b>?</b> of ? workers ready',
-    shared > 0 ? `${s.machines_distinct ?? '?'} distinct Mac${s.machines_distinct === 1 ? '' : 's'} · `
-      + `${shared} row${shared === 1 ? '' : 's'} on a second location` : '',
-    `Queue <b>${q.waiting ?? 0}</b> waiting, <b>${q.running ?? 0}</b> running`,
-  ].filter(Boolean).join(' · ');
-  return `<span>${esc(label)}</span><span class="dim">${facts}</span>`
-    + `<span>Updated ${esc(ago(d.generated_at))}</span>`;
+  const label = fleetFilter === 'all' ? '' : `${shown} of ${total} shown`;
+  return `${label ? `<span>${esc(label)}</span>` : ''}<span>Updated ${esc(ago(d.generated_at))}</span>`;
 }
 
 function renderFleet(d) {

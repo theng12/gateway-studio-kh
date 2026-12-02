@@ -21,7 +21,7 @@ function element(value = '') {
 }
 
 test('Fleet has one primary action and no duplicate Run test door', () => {
-  const fleet = between('<section id="view-fleet"', '<!-- Groups: the one list');
+  const fleet = between('<section id="view-fleet"', '<!-- Groups:');
   assert.match(fleet, /class="primary sm" onclick="fleetRefresh\(this\)">Refresh/);
   assert.doesNotMatch(fleet, /openNav\('developer-tests'\)/, 'Run test is a sidebar row; a second door in Fleet is a duplicate');
   assert.match(source, /\{ view: 'developer-tests', label: 'Run test'/);

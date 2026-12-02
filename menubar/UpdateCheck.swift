@@ -15,20 +15,34 @@ enum UpdateState: Equatable {
 final class UpdateChecker {
     static let shared = UpdateChecker()
     private(set) var state: UpdateState = .idle
+    /// Set by the app: re-run the updater if the cause of the block has gone. True when it started.
+    var retryBlocked: (() -> Bool)?
 
     private init() {}
+
+    var isBlocked: Bool {
+        if case .blocked = state { return true }
+        return false
+    }
 
     /// Record why the updater cannot run, in the app's own words, so the status line says it.
     func blocked(_ reason: String) {
         DispatchQueue.main.async { self.state = .blocked(reason) }
     }
 
+    /// The cause is gone: forget the block so the next check can answer.
+    func clearBlocked() {
+        DispatchQueue.main.async { if case .blocked = self.state { self.state = .idle } }
+    }
+
     // This app never installs anything (owner rule 2026-11-13): it reads the signed Launcher feed and
     // hands every install to Studio Launcher KH, the only installer. It may check the feed itself.
     func check(completion: @escaping (UpdateState) -> Void) {
-        // A blocked updater stays blocked: answering "up to date" would be a false report about a
-        // path that cannot work.
-        if case .blocked = state { completion(state); return }
+        // A blocked updater is retried first: if its cause has gone, it starts and this check
+        // answers normally. Only a block that is still true is reported as blocked.
+        if case .blocked = state {
+            if retryBlocked?() != true { completion(state); return }
+        }
         DispatchQueue.main.async {
             self.state = .checking
             let currentVersion = GatewayController.shared.appVersion

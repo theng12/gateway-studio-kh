@@ -40,9 +40,13 @@ class AppearanceTests(unittest.TestCase):
         self.assertIn("?? .system", APPEARANCE)
         self.assertIn("ConfigStore.shared.update", APPEARANCE)
 
-    def test_settings_uses_picker_and_persists_selection(self):
+    def test_settings_uses_one_popup_with_all_three_choices(self):
+        # Owner, 2026-12-02: the segmented pill clipped and drew unselected options grey, which
+        # read as disabled. One popup shows all three and looks selectable.
         self.assertIn('section("Appearance"', SETTINGS)
-        self.assertIn("NSSegmentedControl", SETTINGS)
+        self.assertIn("NSPopUpButton", SETTINGS)
+        self.assertNotIn("NSSegmentedControl", SETTINGS)
+        self.assertIn("AppearanceMode.allCases.map", SETTINGS)
         self.assertIn("AppearanceMode.set(mode)", SETTINGS)
         self.assertIn("appearanceDetail.stringValue = mode.detail", SETTINGS)
 

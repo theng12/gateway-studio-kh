@@ -70,9 +70,9 @@ test('opening one menu closes the other and resets its button', () => {
   assert.equal(buttons[0].attrs['aria-expanded'], 'false', 'the other button resets');
 });
 
-test('the two menu buttons outside an overflow wrapper are exempt from the document closer', () => {
-  // The handler itself is an inline listener; this pins the two ids it must allow through.
+test('the Fleet menu button outside an overflow wrapper is exempt from the document closer', () => {
+  // The handler itself is an inline listener; this pins the id it must allow through. The bulk
+  // actions moved into that same More menu, so there is no second top-level button.
   assert.match(source, /closest\('#fleet-filters-btn'\)/);
-  assert.match(source, /closest\('#fleet-bulk-btn'\)/);
-  assert.match(source, /id="fleet-bulk-btn"/);
+  assert.doesNotMatch(source, /id="fleet-bulk-btn"/);
 });

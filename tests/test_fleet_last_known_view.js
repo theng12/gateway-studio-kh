@@ -215,7 +215,7 @@ test('a carried row reads "Not checked" in the Groups list, never Working or Off
 test('a site card names its carried members without calling them offline', async () => {
   const ctx = context(sample());
   await ctx.loadFleet();
-  const body = ctx.nodes.get('fleet-body').innerHTML;
+  const body = ctx.nodes.get('fleet-locations-wrap').innerHTML;
   assert.match(body, /2 Macs \(2 from their last report\)/);
   assert.doesNotMatch(body, /2 Macs \(2 from their last report\) · 2 offline/);
 });
