@@ -204,6 +204,18 @@ def model_inventory(value: Any, kind: str, now: float) -> dict:
             if type(max_refs) is not int or not 0 <= max_refs <= 1024:
                 raise ValueError(f"inventory model {model_id} maxReferenceImages must be 0-1024")
             clean["max_reference_images"] = max_refs
+        resolutions = row.get("resolutions")
+        if resolutions is not None:
+            if not isinstance(resolutions, list) or not resolutions or len(resolutions) > 16 or any(
+                    not isinstance(res, str) or not res.strip() or len(res) > 20 for res in resolutions):
+                raise ValueError(f"inventory model {model_id} resolutions must be nonempty strings")
+            clean["resolutions"] = tuple(dict.fromkeys(res.strip() for res in resolutions))
+        counts = row.get("outputCounts")
+        if counts is not None:
+            if not isinstance(counts, list) or not counts or len(counts) > 16 \
+                    or any(type(count) is not int or not 1 <= count <= 16 for count in counts):
+                raise ValueError(f"inventory model {model_id} outputCounts must be integers 1-16")
+            clean["output_counts"] = tuple(sorted(set(counts)))
         models.append(clean)
     return {"observed_at": observed_at, "received_at": now, "models": tuple(models)}
 

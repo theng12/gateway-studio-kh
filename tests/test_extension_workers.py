@@ -740,7 +740,8 @@ class UnifiedWorkerTests(_Base):
                     {"id": "BELUGA", "label": "Nano Banana 2.1", "modality": "image",
                      "aspectRatios": ["16:9", "9:16"], "maxReferenceImages": 4},
                     {"id": "macaron_cookie_r2v_3s", "label": "Omni 1.2 Flash - 3s", "modality": "video",
-                     "mode": "image", "durationsSec": [3], "aspectRatios": ["16:9"], "maxReferenceImages": 1},
+                     "mode": "image", "durationsSec": list(range(3, 16)), "aspectRatios": ["16:9", "9:16"],
+                     "resolutions": ["360p", "720p"], "outputCounts": [1, 2, 3, 4], "maxReferenceImages": 4},
                 ],
             },
         }
@@ -756,6 +757,16 @@ class UnifiedWorkerTests(_Base):
         beluga = next(m for m in img_rows if m["model_id"] == "BELUGA")
         row = catalog._image_row("story-studio-image::BELUGA", PROVIDERS_BY_ID["story-studio-image"], beluga)
         self.assertEqual(row["aspect_ratios"], ["16:9", "9:16"])
+
+        # Catalog row for story-studio-video publishes live duration range, resolutions, ratios, output counts.
+        vid_row = catalog._video_row("story-studio-video::macaron_cookie_r2v_3s",
+                                     PROVIDERS_BY_ID["story-studio-video"],
+                                     {"model_id": "macaron_cookie_r2v_3s"})
+        self.assertEqual(vid_row["duration_seconds"], {"min": 3, "max": 15, "step": 1, "default": 3})
+        self.assertEqual(vid_row["aspect_ratios"], ["16:9", "9:16"])
+        self.assertEqual(vid_row["resolutions"], ["360p", "720p"])
+        self.assertEqual(vid_row["output_counts"], [1, 2, 3, 4])
+        self.assertEqual(vid_row["max_reference_images"], 4)
 
         # Claim & deliver an image job, then a video job with the same kind="all" token.
         img_job = ew.broker.offer("image", {"provider": "flow", "prompt": "baker"})

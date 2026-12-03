@@ -252,17 +252,20 @@ def _reported_record(model: dict) -> VideoCapability:
         gaps = {later - earlier for earlier, later in zip(durations, durations[1:])}
         # A closed range can only state an evenly spaced list; anything else publishes no duration.
         durations, step = (durations, gaps.pop()) if len(gaps) == 1 else ((), 1)
+    resolutions = tuple(model.get("resolutions") or ())
+    output_counts = tuple(model.get("output_counts") or (1,))
     observed = model.get("observed_at")
     return VideoCapability(
         provider_id=EXTENSION_PROVIDER_ID,
         model_id=model["id"],
         modes=("text-to-video",) if text else ("reference-to-video",),
         aspect_ratios=tuple(model.get("aspect_ratios") or ()),
-        output_counts=(1,),
+        resolutions=resolutions,
+        output_counts=output_counts,
         duration_min=durations[0] if durations else 0,
         duration_max=durations[-1] if durations else 0,
         duration_step=step,
-        duration_default=durations[0] if len(durations) == 1 else None,
+        duration_default=durations[0] if durations else None,
         reference_field=None if text else "referenceImages",
         # The video wire reports no reference limit today; its capture path takes one picture.
         max_reference_images=0 if text else int(model.get("max_reference_images") or 1),
