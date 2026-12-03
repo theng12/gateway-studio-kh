@@ -337,6 +337,20 @@ def _cross_origin(scope: Any) -> bool:
     return urlsplit(origin).netloc.lower() != host.lower()
 
 
+def _extension_worker_upload(scope: Any) -> bool:
+    """An installed browser extension posting to its own `/api/workers/` result door."""
+    if not (scope.get("path") or "").startswith("/api/workers/") or not extension_workers.enabled():
+        return False
+    headers = {key.lower(): value for key, value in (scope.get("headers") or [])}
+    origin = (headers.get(b"origin") or b"").decode("latin-1").strip().lower()
+    if not origin.startswith("chrome-extension://"):
+        return False
+    authorization = (headers.get(b"authorization") or b"").decode("latin-1").strip()
+    if not authorization.lower().startswith("bearer "):
+        return False
+    return extension_workers.worker_for(authorization[7:].strip()) is not None
+
+
 def _upload_credentials_ok(scope: Any) -> bool:
     """A bearer key or a valid session cookie, read from the headers alone.
 
@@ -565,7 +579,7 @@ class BoundedUploadBody:
         if declared.isdigit() and int(declared) > limit:
             await self._refusal(limit, int(declared), what)(scope, receive, send)
             return
-        if source == "route" and _cross_origin(scope):
+        if source == "route" and _cross_origin(scope) and not _extension_worker_upload(scope):
             # Checked even with credentials: a page on another origin must not upload with the
             # operator's cookie, and the answer must come before the body.
             await self._cross_site()(scope, receive, send)

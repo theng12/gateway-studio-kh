@@ -536,6 +536,44 @@ class TheLoopbackRule(unittest.TestCase):
         response = self.upload({**KEY, "Origin": "http://testserver"})
         self.assertNotIn(response.status_code, (401, 403), response.text)
 
+    def test_chrome_extension_worker_result_upload_allows_extension_origin(self) -> None:
+        from gateway import extension_workers
+
+        worker = {"worker_id": "flow-image-2", "kind": "image", "_token_id": "tok-1"}
+        files = {"file": ("image.png", b"\x89PNG\r\n\x1a\n" + b"x" * 32, "image/png")}
+        data = {"mediaType": "image/png"}
+        ext_origin = "chrome-extension://ldppbideimmdeloglagiaihejecaggfa"
+
+        with patch.object(extension_workers, "enabled", lambda: True), \
+                patch.object(extension_workers, "worker_for",
+                             lambda token: worker if token == "worker-secret" else None):
+            # 1. Valid chrome-extension:// worker upload reaches the route (404 JOB_NOT_FOUND), not 403.
+            ok_res = self.client.post(
+                "/api/workers/jobs/job-1/result",
+                headers={"Origin": ext_origin, "Authorization": "Bearer worker-secret"},
+                data=data, files=files,
+            )
+            self.assertEqual(ok_res.status_code, 404, ok_res.text)
+            self.assertEqual(ok_res.json().get("code"), "JOB_NOT_FOUND")
+
+            # 2. Invalid/missing worker token from chrome-extension:// is still refused (403 CROSS_SITE_UPLOAD).
+            bad_tok = self.client.post(
+                "/api/workers/jobs/job-1/result",
+                headers={"Origin": ext_origin, "Authorization": "Bearer wrong-token"},
+                data=data, files=files,
+            )
+            self.assertEqual(bad_tok.status_code, 403, bad_tok.text)
+            self.assertEqual(bad_tok.json().get("code"), "CROSS_SITE_UPLOAD")
+
+            # 3. Web origins remain refused even with a valid worker Bearer token.
+            evil_web = self.client.post(
+                "/api/workers/jobs/job-1/result",
+                headers={"Origin": "http://evil.example", "Authorization": "Bearer worker-secret"},
+                data=data, files=files,
+            )
+            self.assertEqual(evil_web.status_code, 403, evil_web.text)
+            self.assertEqual(evil_web.json().get("code"), "CROSS_SITE_UPLOAD")
+
 
 class ThePublishedUploadLimit(unittest.TestCase):
     """Finding 4: each transcription model publishes what it accepts, and the page shows it."""
