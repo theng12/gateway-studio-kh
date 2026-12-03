@@ -42,9 +42,14 @@ from .config import APP_SUPPORT, get as config_get, request_is_loopback
 
 SWITCH = "GATEWAY_EXTENSION_WORKERS"
 log = logging.getLogger("gateway.extension_workers")
-#: The kinds a worker may serve. Video first (owner/Relay brief, 2026-11-09); image and audio added
-#: alongside (same wire, same credit rules, per-kind token scoping).
-KINDS = frozenset({"video", "image", "audio"})
+#: The kinds a worker may serve. `all` serves image, video, and audio from one unified extension.
+KINDS = frozenset({"video", "image", "audio", "all"})
+
+
+def _worker_allows_kind(worker_kind: str | None, job_kind: str | None) -> bool:
+    if not worker_kind or not job_kind:
+        return False
+    return worker_kind == "all" or worker_kind == job_kind
 #: The largest finished file a worker may upload (Flow clips run to 256 MB, handoff §8).
 MAX_RESULT_BYTES = 256 * 1024 * 1024
 TOKEN_PREFIX = "ekw_"
@@ -152,8 +157,9 @@ def model_inventory(value: Any, kind: str, now: float) -> dict:
     Only a real capture is accepted (`source: "live"`). A fallback list is a guess, so it is never
     sent (the extensions drop it) and is refused here: it would replace the catalogue with fiction.
     """
-    if kind not in _INVENTORY_KINDS:
-        raise ValueError("a model inventory belongs to a video or image worker")
+    allowed_modalities = _INVENTORY_KINDS if kind == "all" else ({kind} if kind in _INVENTORY_KINDS else set())
+    if not allowed_modalities:
+        raise ValueError("a model inventory belongs to a video, image, or unified worker")
     if not isinstance(value, dict) or value.get("source") != "live":
         raise ValueError("inventory must be a live observation (source: live)")
     observed_at = _inventory_timestamp(value.get("observedAt"), now)
@@ -171,9 +177,11 @@ def model_inventory(value: Any, kind: str, now: float) -> dict:
         label = row.get("label")
         if not isinstance(label, str) or not label.strip() or len(label) > 200:
             raise ValueError(f"inventory model {model_id} needs a label")
-        if row.get("modality") != kind:
-            raise ValueError(f"inventory model {model_id} must be a {kind} model on this worker")
-        clean = {"id": model_id, "label": label.strip(), "modality": kind}
+        modality = row.get("modality")
+        if modality not in allowed_modalities:
+            expected = "image or video" if kind == "all" else kind
+            raise ValueError(f"inventory model {model_id} must be a {expected} model on this worker")
+        clean = {"id": model_id, "label": label.strip(), "modality": modality}
         mode = row.get("mode")
         if mode is not None:
             if mode not in ("text", "image"):
@@ -425,6 +433,7 @@ class _Broker:
             if entry is not None and (token_id is None or entry.get("_token_id") == token_id):
                 entry.pop("audio_inventory", None)
                 entry.pop("model_inventory", None)
+                entry.pop("model_inventories", None)
 
     def reported_models(self, kind: str) -> list[dict] | None:
         """The union of online workers' reported models for one kind; `None` when none reported.
@@ -436,11 +445,12 @@ class _Broker:
             rows, now = _rows(), time.time()
             found: dict[str, tuple[float, dict]] = {}
             for entry in self.workers.values():
-                if entry.get("kind") != kind or not _current_worker(entry, rows):
+                worker_kind = entry.get("kind")
+                if not _worker_allows_kind(worker_kind, kind) or not _current_worker(entry, rows):
                     continue
                 if now - entry.get("seen_at", 0) >= online_seconds():
                     continue
-                data = entry.get("model_inventory")
+                data = (entry.get("model_inventories") or {}).get(kind) if worker_kind == "all" else entry.get("model_inventory")
                 if not data:
                     continue
                 for model in data["models"]:
@@ -453,8 +463,19 @@ class _Broker:
     def model_inventory_status(self, worker_id: str) -> dict:
         with admin_session._lock, self._lock:
             entry = self.workers.get(worker_id, {})
+            if not _current_worker(entry, _rows()):
+                return {}
             data = entry.get("model_inventory")
-            if not data or not _current_worker(entry, _rows()):
+            if entry.get("kind") == "all" and isinstance(entry.get("model_inventories"), dict):
+                grouped = list(entry["model_inventories"].values())
+                if not grouped:
+                    return {}
+                return {
+                    "observed_at": max(d["observed_at"] for d in grouped),
+                    "fresh": time.time() - entry.get("seen_at", 0) < online_seconds(),
+                    "model_count": sum(len(d["models"]) for d in grouped),
+                }
+            if not data:
                 return {}
             return {"observed_at": data["observed_at"],
                     "fresh": time.time() - entry.get("seen_at", 0) < online_seconds(),
@@ -464,7 +485,7 @@ class _Broker:
         cutoff = time.time() - online_seconds()
         with admin_session._lock, self._lock:
             rows = _rows()
-            return any(w.get("kind") == kind and w.get("seen_at", 0) >= cutoff
+            return any(_worker_allows_kind(w.get("kind"), kind) and w.get("seen_at", 0) >= cutoff
                        and _current_worker(w, rows) for w in self.workers.values())
 
     @staticmethod
@@ -484,7 +505,7 @@ class _Broker:
         with admin_session._lock, self._lock:
             rows, now = _rows(), time.time()
             return any(_current_worker(entry, rows)
-                       and entry.get("kind") == "audio"
+                       and _worker_allows_kind(entry.get("kind"), "audio")
                        and now - entry.get("seen_at", 0) < online_seconds()
                        and self._audio_member(entry, payload, now)
                        for entry in self.workers.values())
@@ -546,7 +567,9 @@ class _Broker:
         """Progress from the job's owner renews its lease; `False` for anyone else's job."""
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job.owner != worker["worker_id"] or job.kind != worker["kind"] or job.owner_token_id != worker["_token_id"]:
+            if (job is None or job.owner != worker["worker_id"]
+                    or not _worker_allows_kind(worker.get("kind"), job.kind)
+                    or job.owner_token_id != worker["_token_id"]):
                 return False
             if job.state == "claimed":
                 job.last_heard = time.time()
@@ -567,7 +590,9 @@ class _Broker:
         """
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is not None and (job.owner != worker["worker_id"] or job.kind != worker["kind"] or job.owner_token_id != worker["_token_id"]):
+            if job is not None and (job.owner != worker["worker_id"]
+                                    or not _worker_allows_kind(worker.get("kind"), job.kind)
+                                    or job.owner_token_id != worker["_token_id"]):
                 return "missing"
             if job is None or job.state == "held":
                 return "late"
@@ -611,9 +636,22 @@ class _Broker:
                 if not _current_worker(worker, _rows()):
                     raise PermissionError("worker token revoked")
                 entry = self._entry(worker)
-                previous = entry.get("model_inventory")
-                if previous is None or inventory["observed_at"] >= previous["observed_at"]:
-                    entry["model_inventory"] = inventory
+                if worker["kind"] == "all":
+                    buckets = entry.setdefault("model_inventories", {})
+                    for mod in _INVENTORY_KINDS:
+                        subset = tuple(m for m in inventory["models"] if m.get("modality") == mod)
+                        if subset:
+                            prev = buckets.get(mod)
+                            if prev is None or inventory["observed_at"] >= prev["observed_at"]:
+                                buckets[mod] = {
+                                    "observed_at": inventory["observed_at"],
+                                    "received_at": inventory["received_at"],
+                                    "models": subset,
+                                }
+                else:
+                    previous = entry.get("model_inventory")
+                    if previous is None or inventory["observed_at"] >= previous["observed_at"]:
+                        entry["model_inventory"] = inventory
 
     def observe_account(self, worker: dict, value: Any) -> None:
         from . import runtime
@@ -644,9 +682,11 @@ class _Broker:
             entry.pop("quote_required", None)
             if worker["kind"] == "audio":
                 entry["audio_inventory"] = inventory or {}
+            elif worker["kind"] == "all" and inventory is not None:
+                entry["audio_inventory"] = inventory
             for job in self._jobs.values():
                 if job.owner == worker["worker_id"] and job.state == "claimed":
-                    if job.kind != worker["kind"]:
+                    if not _worker_allows_kind(worker["kind"], job.kind):
                         return None
                     # Polling never re-authorizes execution, even on the same token.
                     raise ValueError("WORKER_BUSY: this worker already has an active job; report progress or its result")
@@ -670,7 +710,7 @@ class _Broker:
                     or (not free and (state["next_eligible_at"] is None or state["next_eligible_at"] > now))):
                 return None
             for job in sorted(self._jobs.values(), key=lambda j: j.created_at):
-                if job.state != "pending" or job.kind != worker["kind"]:
+                if job.state != "pending" or not _worker_allows_kind(worker["kind"], job.kind):
                     continue
                 if job.kind == "audio" and not self._audio_member(entry, job.payload, now):
                     continue
@@ -704,7 +744,8 @@ class _Broker:
         with self._lock:
             job = self._jobs.get(job_id)
             return job if (job is not None and job.owner == worker["worker_id"]
-                           and job.kind == worker["kind"] and job.owner_token_id == worker["_token_id"]) else None
+                           and _worker_allows_kind(worker.get("kind"), job.kind)
+                           and job.owner_token_id == worker["_token_id"]) else None
 
     def jobs_of(self, worker_id: str) -> tuple[dict | None, list[str]]:
         """`(current_job, held_job_ids)` for the status page; what the Gateway still holds in memory."""
@@ -717,7 +758,8 @@ class _Broker:
 
     def depth(self, kind: str) -> int:
         with self._lock:
-            return sum(1 for j in self._jobs.values() if j.kind == kind and j.state == "pending")
+            return sum(1 for j in self._jobs.values()
+                       if _worker_allows_kind(kind, j.kind) and j.state == "pending")
 
 
 broker = _Broker()
@@ -976,7 +1018,7 @@ async def workers_telemetry(request: Request, authorization: str | None = Header
         return worker
     try:
         body = await _account_body(request)
-        if body.get("workerId") != worker["worker_id"] or body.get("kind") != worker["kind"]:
+        if body.get("workerId") != worker["worker_id"] or not _worker_allows_kind(worker["kind"], body.get("kind")):
             return _refusal(403, "WORKER_MISMATCH", "this token belongs to another worker or kind")
         broker.report(worker, body)
     except ValueError as exc:
@@ -1017,13 +1059,15 @@ async def workers_claim(request: Request, authorization: str | None = Header(def
         body = await _account_body(request)
         if worker["kind"] == "audio":
             inventory = audio_inventory(body.get("audioInventory", {"schema": 1, "providers": {}}), time.time())
+        elif worker["kind"] == "all" and "audioInventory" in body:
+            inventory = audio_inventory(body["audioInventory"], time.time())
         elif "audioInventory" in body:
             raise ValueError("audioInventory requires an audio token")
     except ValueError as exc:
         return _refusal(422, "WORKER_INVENTORY_INVALID", str(exc))
     except OverflowError as exc:
         return _refusal(413, "WORKER_INVENTORY_INVALID", str(exc))
-    if str(body.get("workerId") or "") != worker["worker_id"] or body.get("kind") != worker["kind"]:
+    if str(body.get("workerId") or "") != worker["worker_id"] or not _worker_allows_kind(worker["kind"], body.get("kind")):
         return _refusal(403, "WORKER_MISMATCH", "this token belongs to another worker or kind")
     try:
         broker.report(worker, body)
@@ -1077,6 +1121,9 @@ def _held_row(worker: dict, job_id: str) -> dict | None:
         return None
     wanted = upstream_id(worker["worker_id"], job_id)
     rows = runtime.store.jobs_for_upstream_batches([wanted])
+    if worker["kind"] == "all":
+        return next((row for row in rows if row.get("upstream_job_id") == wanted
+                     and row.get("modality") in ("image", "video", "tts")), None)
     modality = "tts" if worker["kind"] == "audio" else worker["kind"]
     return next((row for row in rows if row.get("upstream_job_id") == wanted
                  and row.get("modality") == modality), None)
@@ -1139,9 +1186,23 @@ async def workers_result(job_id: str, mediaType: str = Form(default=""),
         credits_after = None
     broker.seen(worker, {"credits": credits_after})
     media_type = mediaType.split(";")[0].strip().lower()
-    if file is None or not media_type.startswith(f"{worker['kind']}/"):
+    expected_kind = worker["kind"]
+    if expected_kind == "all":
+        live_job = broker.owned(worker, job_id)
+        if live_job is not None:
+            expected_kind = live_job.kind
+        else:
+            held_row = _held_row(worker, job_id)
+            if held_row is not None:
+                mod = held_row.get("modality")
+                expected_kind = "audio" if mod == "tts" else mod
+            else:
+                expected_kind = None
+    allowed_prefixes = (f"{expected_kind}/",) if expected_kind in ("image", "video", "audio") else ("image/", "video/", "audio/")
+    if file is None or not any(media_type.startswith(p) for p in allowed_prefixes):
+        label = expected_kind or "image/video/audio"
         return _refusal(422, "RESULT_INVALID",
-                        f"a result needs `file` and a stated {worker['kind']}/* `mediaType`")
+                        f"a result needs `file` and a stated {label}/* `mediaType`")
     content = await file.read(MAX_RESULT_BYTES + 1)
     if len(content) > MAX_RESULT_BYTES:
         return _refusal(413, "RESULT_TOO_LARGE", f"a result may be at most {MAX_RESULT_BYTES} bytes")
@@ -1177,6 +1238,29 @@ async def workers_result(job_id: str, mediaType: str = Form(default=""),
 def upstream_id(worker_id: str, job_id: str) -> str:
     """The checkpoint a claimed job carries: who has it and under which id. No secret in it."""
     return f"ext:{worker_id}:{job_id}"
+
+
+def _worker_preflight(entry: dict) -> str:
+    """Single concise readiness phrase for admin/Relay surfaces."""
+    if not entry.get("has_live_token"):
+        return "Unpaired"
+    if entry.get("last_seen_at") is None:
+        return "Needs token"
+    if not entry.get("online"):
+        return "Offline"
+    if entry.get("current_job"):
+        return f"Working on {entry['current_job'].get('jobId', 'job')}"
+    state = entry.get("state") or {}
+    if state.get("sign_in") == "signed_out":
+        return "Sign in to Flow"
+    if entry.get("connectionState") == "no_flow_tab":
+        return "Open a Flow project tab"
+    control = entry.get("control") or {}
+    if control.get("dispatchEnabled") is not True:
+        return "Dispatch paused"
+    if entry.get("held_jobs") or entry.get("connectionState") == "needs_review":
+        return "Needs review"
+    return "Ready"
 
 
 # --- the owner's controls -----------------------------------------------------
@@ -1221,20 +1305,25 @@ def _admin_routes() -> None:
             entry.setdefault("created_at", None)
             entry.setdefault("revoked_at", None)
             entry["current_job"], entry["held_jobs"] = broker.jobs_of(str(entry["worker_id"]))
-            if entry["kind"] == "audio":
+            if entry["kind"] in ("audio", "all"):
                 entry["audio_inventory"] = broker.inventory_status(str(entry["worker_id"]))
-                entry["audio_admission_ready"] = False
-                entry["audio_admission_reason"] = "Discovery does not establish compatible model/voice pairs or required provider limits"
-            elif entry["kind"] in _INVENTORY_KINDS:
+                if entry["kind"] == "audio":
+                    entry["audio_admission_ready"] = False
+                    entry["audio_admission_reason"] = "Discovery does not establish compatible model/voice pairs or required provider limits"
+            if entry["kind"] in _INVENTORY_KINDS | {"all"}:
                 # What this worker reported as its live Flow listing; the catalogue is built from it.
                 entry["inventory"] = broker.model_inventory_status(str(entry["worker_id"]))
         view = manager_view(list(known))
         controls = {entry["worker_id"]: entry for entry in view["workers"]}
+        merged_workers = []
+        for entry in sorted(known.values(), key=lambda e: str(e["worker_id"])):
+            merged = {**entry, **controls.get(entry["worker_id"], {})}
+            merged["preflight"] = _worker_preflight(merged)
+            merged_workers.append(merged)
         return {"enabled": True, "lease_seconds": lease_seconds(),
                 "online_seconds": online_seconds(), "max_result_bytes": MAX_RESULT_BYTES,
                 "accounts": view["accounts"],
-                "workers": [{**entry, **controls.get(entry["worker_id"], {})}
-                            for entry in sorted(known.values(), key=lambda e: str(e["worker_id"]))]}
+                "workers": merged_workers}
 
     @router.post("/admin/api/extension-workers/manager", dependencies=[Depends(require_local_app)])
     async def extension_manager_mint(request: Request):

@@ -1082,9 +1082,15 @@ PROVIDER_DEFINITIONS: tuple[ProviderDefinition, ...] = (
             ),
         ),
         static_models=tuple(
-            {"id": model["key"], "display_name": model["label"], "modality": "image"}
-            for model in json.loads(
-                (Path(__file__).parent.parent / "extension_image_models.json").read_text())["models"]
+            {
+                "id": model["key"],
+                "display_name": model["label"],
+                "modality": "image",
+                "aspect_ratios": img_data.get("aspect_ratios", []),
+                "max_reference_images": img_data.get("max_reference_images"),
+            }
+            for img_data in [json.loads((Path(__file__).parent.parent / "extension_image_models.json").read_text())]
+            for model in img_data["models"]
         ),
         default_enabled=False,
         notes="Off by default. Each run spends Flow credits; balances show on the Providers page.",

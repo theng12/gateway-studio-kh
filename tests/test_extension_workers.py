@@ -711,5 +711,89 @@ class AmbiguousThenResultTests(_Base):
         ew.broker.forget(job)
 
 
+class UnifiedWorkerTests(_Base):
+    def setUp(self):
+        super().setUp()
+        self.all_token = ew.mint("unified-a", "all")
+
+    def test_unified_worker_reports_mixed_inventory_and_serves_image_and_video(self):
+        from tests.extension_account_fixture import claim_with_observed_account
+        from gateway import catalog
+        from gateway.admin import registry
+        from gateway.providers.definitions import PROVIDERS_BY_ID
+
+        telemetry = {
+            "state": {
+                "schema": 1,
+                "provider": "flow",
+                "accountId": "flow_signed_in",
+                "source": "unified.worker",
+                "observedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "connection": "connected",
+                "signIn": "signed_in",
+                "readiness": "ready",
+            },
+            "inventory": {
+                "source": "live",
+                "observedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "models": [
+                    {"id": "BELUGA", "label": "Nano Banana 2.1", "modality": "image",
+                     "aspectRatios": ["16:9", "9:16"], "maxReferenceImages": 4},
+                    {"id": "macaron_cookie_r2v_3s", "label": "Omni 1.2 Flash - 3s", "modality": "video",
+                     "mode": "image", "durationsSec": [3], "aspectRatios": ["16:9"], "maxReferenceImages": 1},
+                ],
+            },
+        }
+        tel = self.client.post("/api/workers/telemetry", headers=self.auth(self.all_token),
+                               json={"workerId": "unified-a", "kind": "all",
+                                     "account": telemetry["state"], "telemetry": telemetry})
+        self.assertEqual(tel.status_code, 200, tel.text)
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-image")], ["BELUGA"])
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-video")], ["macaron_cookie_r2v_3s"])
+
+        # Catalog row for story-studio-image publishes live reported aspect_ratios (16:9, 9:16).
+        img_rows = registry.models.models_for("story-studio-image")
+        beluga = next(m for m in img_rows if m["model_id"] == "BELUGA")
+        row = catalog._image_row("story-studio-image::BELUGA", PROVIDERS_BY_ID["story-studio-image"], beluga)
+        self.assertEqual(row["aspect_ratios"], ["16:9", "9:16"])
+
+        # Claim & deliver an image job, then a video job with the same kind="all" token.
+        img_job = ew.broker.offer("image", {"provider": "flow", "prompt": "baker"})
+        c1 = claim_with_observed_account(self.client, self.all_token, "unified-a", "all", {})
+        # Fixture helper looks up pending by exact j.kind; pass explicit quote for kind="all" claim.
+        if c1.json().get("quoteRequired"):
+            q1 = c1.json()["quoteRequired"]
+            c1 = claim_with_observed_account(self.client, self.all_token, "unified-a", "all", {
+                "quote": {"provider": "flow", "accountId": "fixture-unified-a",
+                          "payloadSha256": q1["payloadSha256"], "value": 0,
+                          "unit": "credits", "source": "fixture.quote",
+                          "observedAt": telemetry["state"]["observedAt"]}
+            })
+        self.assertEqual(c1.json()["job"]["jobId"], img_job.job_id)
+        r1 = self.client.post(f"/api/workers/jobs/{img_job.job_id}/result", headers=self.auth(self.all_token),
+                              data={"mediaType": "image/png"},
+                              files={"file": ("out.png", b"\x89PNG\r\n\x1a\n" + b"x" * 16, "image/png")})
+        self.assertEqual(r1.status_code, 200, r1.text)
+        self.assertEqual(img_job.state, "succeeded")
+        ew.broker.forget(img_job)
+
+        vid_job = ew.broker.offer("video", {"provider": "flow", "prompt": "street"})
+        c2 = claim_with_observed_account(self.client, self.all_token, "unified-a", "all", {})
+        if c2.json().get("quoteRequired"):
+            q2 = c2.json()["quoteRequired"]
+            c2 = claim_with_observed_account(self.client, self.all_token, "unified-a", "all", {
+                "quote": {"provider": "flow", "accountId": "fixture-unified-a",
+                          "payloadSha256": q2["payloadSha256"], "value": 1,
+                          "unit": "credits", "source": "fixture.quote",
+                          "observedAt": telemetry["state"]["observedAt"]}
+            })
+        self.assertEqual(c2.json()["job"]["jobId"], vid_job.job_id)
+        r2 = self.client.post(f"/api/workers/jobs/{vid_job.job_id}/result", headers=self.auth(self.all_token),
+                              data={"mediaType": "video/mp4"}, files={"file": ("out.mp4", MP4, "video/mp4")})
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertEqual(vid_job.state, "succeeded")
+        ew.broker.forget(vid_job)
+
+
 if __name__ == "__main__":
     unittest.main()

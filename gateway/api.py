@@ -556,7 +556,7 @@ class BoundedUploadBody:
             from . import extension_workers
             headers = dict(scope.get("headers") or [])
             worker = extension_workers.bearer_worker(headers.get(b"authorization")) if extension_workers.enabled() else None
-            if worker is not None and worker["kind"] == "audio":
+            if worker is not None and worker["kind"] in ("audio", "all"):
                 # Clear discovery before the outer reader can reject; use the advertised bound,
                 # retaining the existing stalled-stream protection for authenticated JSON bodies.
                 extension_workers.broker.clear_inventory(worker["worker_id"], worker["_token_id"])

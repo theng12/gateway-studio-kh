@@ -241,12 +241,17 @@ class ModelInventory:
 
         for curated in curated_rows:
             model_id = str(curated["id"])
+            raw = {}
+            if curated.get("aspect_ratios"):
+                raw["aspect_ratios"] = list(curated["aspect_ratios"])
+            if curated.get("max_reference_images") is not None:
+                raw["max_reference_images"] = curated["max_reference_images"]
             merged[model_id] = {
                 "model_id": model_id,
                 "display_name": curated.get("label") or curated.get("display_name") or model_id,
                 "modality": curated.get("modality") or definition.modalities[0],
                 "source": "curated",
-                "raw": {},
+                "raw": raw,
             }
         cached = self.cached(provider_id)
         for item in cached.get("models") or []:

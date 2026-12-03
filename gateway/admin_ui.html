@@ -1470,6 +1470,7 @@
       <input id="ew-worker-id" type="text" autocomplete="off" placeholder="e.g. chrome-studio">
       <label for="ew-kind">Kind</label>
       <select id="ew-kind">
+        <option value="all" selected>all (image + video + audio)</option>
         <option value="video">video</option>
         <option value="image">image</option>
         <option value="audio">audio</option>
@@ -5061,11 +5062,12 @@ function ewCard(w, index = 0) {
   const held = (w.held_jobs || []).length
     ? `<div class="hint">Held, outcome unknown: ${w.held_jobs.map(esc).join(', ')}</div>` : '';
   // Row 20261203-3: the catalogue is served from this listing, so say whether there is one.
-  const models = (w.kind === 'video' || w.kind === 'image')
+  const models = (w.kind === 'video' || w.kind === 'image' || w.kind === 'all')
     ? (w.inventory && w.inventory.model_count
       ? `models: ${w.inventory.model_count} reported live, observed ${ewAgo(w.inventory.observed_at)}`
       : 'models: none reported yet — the catalogue uses the copied list until the extension reports')
     : '';
+  const preflight = w.preflight ? `<span class="badge">${esc(w.preflight)}</span>` : '';
   // Actions sit with the facts they change, not at the bottom of a tall block.
   // The consequence is beside the button, before it is pressed: rotate re-mints, and a minted
   // token always has dispatch off. 1301-image-1 being armed makes that a silent queue otherwise.
@@ -5110,7 +5112,7 @@ function ewCard(w, index = 0) {
   return `<div class="card" style="padding:10px 12px" data-worker="${esc(w.worker_id)}">
     <div class="row" style="justify-content:space-between;align-items:center;gap:var(--s8)">
       <div style="min-width:0">
-        <b>${esc(w.worker_id)}</b> ${seen} ${paired}
+        <b>${esc(w.worker_id)}</b> ${preflight} ${seen} ${paired}
         <div class="hint" style="margin-top:2px">${credits}${w.current_job ? ' · working on a job' : ''}</div>
         ${models ? `<div class="hint" style="margin-top:2px">${esc(models)}</div>` : ''}
         <div class="hint" style="margin-top:2px">${esc(meaning)}</div>

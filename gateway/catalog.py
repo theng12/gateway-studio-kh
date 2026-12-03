@@ -429,13 +429,18 @@ def _image_row(model_id: str, definition: ProviderDefinition, model: dict[str, A
             if ratio in local["sizes"]
         ]
     else:
-        # The cloud lane: unchanged, and deliberately so — what is offered here is what
-        # `image_size_for` sends, which is why the two share `IMAGE_SIZE_BY_RATIO`.
-        aspect_ratios = _IMAGE_RATIOS
-        default_aspect_ratio = "3:2"
+        reported_ratios = raw.get("aspect_ratios") if definition.id == "story-studio-image" else None
+        if isinstance(reported_ratios, (list, tuple)) and reported_ratios:
+            aspect_ratios = list(reported_ratios)
+            default_aspect_ratio = aspect_ratios[0]
+        else:
+            # The cloud lane: unchanged, and deliberately so — what is offered here is what
+            # `image_size_for` sends, which is why the two share `IMAGE_SIZE_BY_RATIO`.
+            aspect_ratios = _IMAGE_RATIOS
+            default_aspect_ratio = "3:2"
         default_resolution = "1K"
         options = []
-        for index, ratio in enumerate(_IMAGE_RATIOS):
+        for index, ratio in enumerate(aspect_ratios):
             geometry = _geometry(ratio)
             options.append(
                 {
