@@ -151,8 +151,13 @@ def _payload(request: BackendRequest, references: list[dict[str, str]]) -> dict:
     if aspect not in record.aspect_ratios:
         raise _refuse(f"{request.model_id} publishes {', '.join(record.aspect_ratios)}; {aspect} was asked for")
     resolution = params.get("resolution")
-    if resolution is not None and resolution not in record.resolutions:
-        raise _refuse(f"{request.model_id} has no verified mapping for resolution {resolution!r}; update required")
+    # A record that publishes no resolutions leaves the resolution to the worker: its own captured
+    # Flow key is the authority, and it refuses what it cannot capture with a sentence that names
+    # the key. Refusing everything here deadlocked both sides (row 20261203-2).
+    if resolution is not None and not str(resolution).strip():
+        raise _refuse("resolution is empty; name one or leave it out")
+    if resolution is not None and record.resolutions and resolution not in record.resolutions:
+        raise _refuse(f"{request.model_id} publishes {', '.join(record.resolutions)}; {resolution} was asked for")
     count = _video_integer(_video_control(params, ("output_count", "outputCount", "n"), 1), "output count")
     if count not in record.output_counts:
         raise _refuse(f"{request.model_id} supports output counts {list(record.output_counts)}; {count} was asked for")

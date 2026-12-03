@@ -28,6 +28,7 @@ from .credentials import CredentialStore
 from .definitions import (
     DISCOVERY_STATIC,
     IMAGE_REFERENCE_CAPABLE_KINDS,
+    KIND_CHROME_EXTENSION,
     KIND_STUDIO_HUB,
     PROVIDERS_BY_ID,
     ProviderDefinition,
@@ -215,6 +216,11 @@ class ModelInventory:
         if explicit is not None:
             return bool(explicit)
         if source == "user":
+            return True
+        # A browser-extension provider's catalogue is the extension's own, and the extension is
+        # already paired and switched on when the provider switch is on — so switching the
+        # provider on serves its curated models with it (row 20261203-4).
+        if source == "curated" and definition.kind == KIND_CHROME_EXTENSION:
             return True
         return definition.auto_enable_discovered
 

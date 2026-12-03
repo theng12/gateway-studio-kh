@@ -64,8 +64,9 @@ class VideoControlsTests(_Base):
                 _payload(self.req(**params), [])
 
     def test_uncaptured_resolutions_and_output_counts_refuse(self):
-        for params in ({"resolution": "360p"}, {"resolution": "720p"}, {"resolution": ""},
-                       {"aspectRatio": "9:16"}, {"aspect_ratio": None},
+        # A record with no published resolutions no longer refuses every value — the worker's own
+        # captured key is the authority (row 20261203-2). An empty value is still refused here.
+        for params in ({"resolution": ""}, {"aspectRatio": "9:16"}, {"aspect_ratio": None},
                        {"output_count": 2}, {"outputCount": 0}, {"n": -1},
                        {"output_count": 1.5}, {"outputCount": True}, {"n": None}):
             with self.subTest(params=params), self.assertRaises(BackendError) as caught:
@@ -74,6 +75,8 @@ class VideoControlsTests(_Base):
             self.assertEqual(ew.broker.depth("video"), 0)
         for name in ("output_count", "outputCount", "n"):
             self.assertEqual(_payload(self.req(**{name: 1}), [])["outputCount"], 1)
+        # What the worker's key captures (720p today) reaches the job; the extension judges it.
+        self.assertEqual(_payload(self.req(resolution="720p"), [])["resolution"], "720p")
 
     def test_capabilities_publish_known_bounds_and_explicit_unknowns(self):
         definition = PROVIDERS_BY_ID["story-studio-video"]
