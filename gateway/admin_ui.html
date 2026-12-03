@@ -1457,6 +1457,12 @@
       Chrome extensions that make video in Flow for this Gateway. Each run spends Flow credits, so
       a job a worker took and then went quiet on is <b>held, never sent again</b>.
     </p>
+    <p class="hint" style="margin:-8px 0 12px;max-width:760px">
+      Pair shows a token <b>once</b> — copy it, then in the Chrome extension open its Gateway settings
+      and paste the token together with this address: <b id="ew-base">this Gateway</b>. A worker that
+      is working reads <b>online</b> with the time it last checked in; while it makes a video, Details
+      shows the job it is on.
+    </p>
     <div id="ew-pair" class="row" style="display:none;gap:var(--s8);margin-bottom:12px">
       <label for="ew-worker-id">Worker name</label>
       <input id="ew-worker-id" type="text" autocomplete="off" placeholder="e.g. chrome-studio">
@@ -5073,6 +5079,7 @@ function ewCard(w, index = 0) {
         <div class="hint" style="margin-top:2px">${credits}${w.current_job ? ' · working on a job' : ''}</div>
       </div>
       <div class="row" style="gap:6px;flex:0 0 auto">
+        <button class="sm" type="button" title="Confirms this worker answers now" data-ew-test="${esc(w.worker_id)}" data-ew-test-index="${index}" onclick="ewTest(this)">Test</button>
         <button class="sm" type="button" aria-expanded="false" onclick="toggleEwDetail(${index}, this)">Details</button>
         <span class="overflow">
           <button class="sm" type="button" aria-label="More actions for ${esc(w.worker_id)}"
@@ -5086,6 +5093,7 @@ function ewCard(w, index = 0) {
         </span>
       </div>
     </div>
+    <div class="hint" id="ew-test-${index}" hidden></div>
     <div class="ew-detail" id="${detailId}" hidden>
       ${ewWorkerState(w)}
       <div>Job: ${job} · waiting jobs: ${esc(w.queue_depth ?? 0)}</div>
@@ -5101,6 +5109,39 @@ function toggleEwDetail(index, button) {
   panel.hidden = !panel.hidden;
   button.textContent = panel.hidden ? 'Details' : 'Hide details';
   button.setAttribute?.('aria-expanded', String(!panel.hidden));
+}
+
+// Test connection answers the one question a saved worker raises: does it answer now?
+// Online is a heartbeat inside the gateway's own window (the extension claims every 30 s), so
+// the sentence names how recent it is — "paired but silent" and "paired wrongly" read differently.
+async function ewTest(btn) {
+  const workerId = btn.dataset.ewTest;
+  const line = document.getElementById(`ew-test-${btn.dataset.ewTestIndex}`);
+  const say = (text) => { if (line) { line.hidden = false; line.textContent = text; } };
+  btn.disabled = true;
+  try {
+    const data = await api('/extension-workers');
+    if (data.enabled === false) {
+      say('Browser workers are off — turn them on in the Gateway app: Settings → Browser workers.');
+      return;
+    }
+    const w = (data.workers || []).find(x => x.worker_id === workerId);
+    if (!w) { say(`${workerId} is not listed any more — press Refresh.`); return; }
+    if (!w.has_live_token) { say(`${workerId} has no live token — pair it again.`); return; }
+    if (w.online === true) {
+      say(`${workerId} answered ${ewAgo(w.last_seen_at)}${w.current_job ? ` — working on ${w.current_job.jobId}` : ' and is ready for work'}.`);
+      return;
+    }
+    if (w.last_seen_at == null) {
+      say(`${workerId} is paired but has never contacted this Gateway. In the extension's Gateway settings, check the address and paste the token again.`);
+      return;
+    }
+    say(`${workerId} is paired but silent — last checked in ${ewAgo(w.last_seen_at)}, and it should check in about every ${data.online_seconds || 90} s. Check that Chrome is open, the extension is on, and its Gateway address points here.`);
+  } catch (e) {
+    say(`Could not test ${workerId}: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function toggleEwPair() {
@@ -5148,6 +5189,9 @@ async function loadExtensionWorkers() {
   const pair = document.getElementById('ew-pair');
   const manager = document.getElementById('ew-manager');
   if (!root) return;
+  // The pairing hint names the address the extension must point at: this page's own origin.
+  const base = document.getElementById('ew-base');
+  if (base && typeof location !== 'undefined' && location.origin) base.textContent = location.origin;
   try {
     const data = await api('/extension-workers');
     if (data.enabled === false) {
@@ -5159,8 +5203,8 @@ async function loadExtensionWorkers() {
       const accountsHead = document.getElementById('ew-accounts-head');
       if (accountsHead) accountsHead.hidden = true;
       const offStatus = document.getElementById('ew-status');
-      if (offStatus) offStatus.innerHTML = '<span class="dot warn"></span>Browser workers are off — set GATEWAY_EXTENSION_WORKERS=1 in the Gateway’s .env, then restart it from the app.';
-      root.innerHTML = '<div class="empty">Nothing to list while browser workers are off — the line above says how to turn them on.</div>';
+      if (offStatus) offStatus.innerHTML = '<span class="dot warn"></span>Browser workers are off (the GATEWAY_EXTENSION_WORKERS switch) — turn it on in the Gateway app: Settings → Browser workers.';
+      root.innerHTML = '<div class="empty">Nothing to list while browser workers are off — the line above says where to turn them on.</div>';
       return;
     }
     const pairToggle = document.getElementById('ew-pair-toggle');
@@ -5196,12 +5240,12 @@ async function loadExtensionWorkers() {
     if (accounts) accounts.innerHTML = '';
     const status = document.getElementById('ew-status');
     if (status) status.innerHTML = e.status === 404
-      ? '<span class="dot warn"></span>Browser workers are off — set GATEWAY_EXTENSION_WORKERS=1 in the Gateway’s .env, then restart it from the app.'
+      ? '<span class="dot warn"></span>Browser workers are off (the GATEWAY_EXTENSION_WORKERS switch) — turn it on in the Gateway app: Settings → Browser workers.'
       : `<span class="dot bad"></span>Could not read browser workers — ${esc(e.message)}`;
     const accountsHead = document.getElementById('ew-accounts-head');
     if (accountsHead) accountsHead.hidden = true;
     root.innerHTML = e.status === 404
-      ? '<div class="empty">Nothing to list while browser workers are off — the line above says how to turn them on.</div>'
+      ? '<div class="empty">Nothing to list while browser workers are off — the line above says where to turn them on.</div>'
       : `<div class="empty">Could not read browser workers: ${esc(e.message)}</div>`;
   }
 }

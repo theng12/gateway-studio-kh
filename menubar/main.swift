@@ -289,6 +289,24 @@ enum EnvFile {
 
     static func apiKey() -> String { read()["GATEWAY_API_KEY"] ?? "" }
 
+    // ---- browser workers (gateway/extension_workers.py)
+    //
+    // The switch was a hand edit in `.env` and the owner lost an hour to it (2026-12-03). The
+    // gateway reads this line live, so a write here takes effect at once — no restart.
+    static let extensionWorkersSwitch = "GATEWAY_EXTENSION_WORKERS"
+
+    static func isOn(_ value: String) -> Bool {
+        ["1", "true", "yes", "on"].contains(value.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
+    static func extensionWorkersEnabled() -> Bool {
+        isOn(read()[extensionWorkersSwitch] ?? "")
+    }
+
+    static func setExtensionWorkersEnabled(_ on: Bool) {
+        writeEnv([extensionWorkersSwitch: on ? "1" : "0"])
+    }
+
     /// The address the gateway binds, from `.env`.
     ///
     /// Loopback unless the owner says otherwise, and the default is what keeps the

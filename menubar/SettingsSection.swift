@@ -39,6 +39,8 @@ final class SettingsSection: NSObject, AppSection {
     private var keepRunningCheck: NSButton!
     private var pairingCheck: NSButton!
     private var pairingStatus: NSTextField!
+    private var workersCheck: NSButton!
+    private var workersStatus: NSTextField!
     private var statusLabel: NSTextField!
     private let telegram = TelegramSettings()
     private let alerts = AlertsSettings()
@@ -230,6 +232,25 @@ final class SettingsSection: NSObject, AppSection {
             ),
             pairingStatus,
         ], in: root)
+        // ---- browser workers (the GATEWAY_EXTENSION_WORKERS line in .env; gateway/extension_workers.py)
+        //
+        // This was a hand edit in `.env` with nothing in the app pointing at it (owner lost an hour,
+        // 2026-12-03). Off by default; the gateway reads the line live, so this takes effect at once.
+        workersCheck = NSButton(
+            checkboxWithTitle: "Allow browser workers (Chrome extension)",
+            target: self, action: #selector(toggleExtensionWorkers)
+        )
+        workersCheck.setAccessibilityLabel("Allow browser workers (Chrome extension)")
+        workersStatus = PageKit.label("Reading…", .secondary, colour: .secondaryLabelColor, wrapping: true)
+        section("Browser workers", [
+            PageKit.formRow("Workers", [workersCheck]),
+            PageKit.help(
+                "Off: the Workers page lists nothing and the extension cannot claim jobs. "
+                + "On: a paired Chrome extension can claim a video job, and each run spends Flow credits. "
+                + "The switch is the GATEWAY_EXTENSION_WORKERS line in .env; changing it here takes effect at once, no restart."
+            ),
+            workersStatus,
+        ], in: root)
         // ---- backups (keys, credentials, roster, voices): gateway/backup.py
         section("Backups", backups.rows(), in: root)
 
@@ -327,6 +348,7 @@ final class SettingsSection: NSObject, AppSection {
         alerts.load()
         browserPassword.load()
         loadPairing()
+        loadExtensionWorkersSetting()
         backups.reload()
     }
 
@@ -355,6 +377,38 @@ final class SettingsSection: NSObject, AppSection {
                 }
             }
         }
+    }
+
+    /// The browser-workers box shows what the gateway will actually read: the environment first,
+    /// then the `.env` line. An environment value outranks a write here and is said, not hidden.
+    private func loadExtensionWorkersSetting() {
+        let inherited = ProcessInfo.processInfo.environment[EnvFile.extensionWorkersSwitch]
+        let on = inherited.map(EnvFile.isOn) ?? EnvFile.extensionWorkersEnabled()
+        workersCheck?.state = on ? .on : .off
+        workersCheck?.isEnabled = inherited == nil
+        if inherited != nil {
+            workersStatus?.stringValue =
+                "Set by the environment this app launched with — the switch here would change nothing."
+        } else {
+            workersStatus?.stringValue = on
+                ? "On — a paired worker can claim jobs now."
+                : "Off — the Workers page lists nothing and the extension cannot claim jobs."
+        }
+    }
+
+    @objc private func toggleExtensionWorkers() {
+        let wanted = workersCheck.state == .on
+        if ProcessInfo.processInfo.environment[EnvFile.extensionWorkersSwitch] != nil {
+            loadExtensionWorkersSetting()
+            statusLabel?.stringValue =
+                "Browser workers are set by the environment this app launched with — change it where that environment sets it."
+            return
+        }
+        EnvFile.setExtensionWorkersEnabled(wanted)
+        loadExtensionWorkersSetting()
+        statusLabel?.stringValue = wanted
+            ? "Browser workers on — the extension can claim jobs now."
+            : "Browser workers off — the extension cannot claim jobs."
     }
 
     @objc private func togglePairing() {

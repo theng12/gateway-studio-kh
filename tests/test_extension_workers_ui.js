@@ -30,11 +30,12 @@ function el(value = '') {
 function page({ inApp = true, answers = [] } = {}) {
   const nodes = Object.fromEntries(['ew-workers', 'ew-pair', 'ew-token', 'ew-token-value', 'ew-token-label',
     'ew-msg', 'ew-worker-id', 'ew-kind', 'ew-manager', 'ew-manager-id', 'ew-accounts',
-    'ew-pair-toggle', 'ew-more-btn', 'ew-status'].map(id => [id, el()]));
+    'ew-pair-toggle', 'ew-more-btn', 'ew-status', 'ew-test-0', 'ew-test-1', 'ew-base'].map(id => [id, el()]));
   const calls = [];
   const scope = [];
   const context = {
     esc, IN_APP: inApp, Date, JSON, Math,
+    location: { origin: 'http://127.0.0.1:8787' },
     document: {
       getElementById: id => nodes[id] || null,
       querySelectorAll: selector => selector === '[data-ew-scope]:checked' ? scope : [],
@@ -117,7 +118,9 @@ test('a switched-off Gateway reads off, not an error, and hides pairing', async 
   await context.loadExtensionWorkers();
   // The next step is said once, in the status line; the empty box does not repeat it.
   assert.match(nodes['ew-status'].innerHTML, /Browser workers are off/);
-  assert.match(nodes['ew-status'].innerHTML, /GATEWAY_EXTENSION_WORKERS=1/, 'the next step is named');
+  assert.match(nodes['ew-status'].innerHTML, /GATEWAY_EXTENSION_WORKERS/, 'the switch is named');
+  assert.match(nodes['ew-status'].innerHTML, /Settings → Browser workers/,
+    'the place to turn it on is named, in the app, not a hand edit');
   assert.match(nodes['ew-workers'].innerHTML, /Nothing to list while browser workers are off/);
   assert.doesNotMatch(nodes['ew-workers'].innerHTML, /GATEWAY_EXTENSION_WORKERS/, 'the fix is not repeated in the box');
   assert.doesNotMatch(nodes['ew-workers'].innerHTML, /Could not/);
@@ -296,4 +299,39 @@ test('an unknown manager outcome says so and shows no token', async () => {
   await context.ewMintManager(el());
   assert.match(nodes['ew-msg'].textContent, /Not known whether the manager token was minted/);
   assert.equal(nodes['ew-token-value'].value, '');
+});
+
+test('Test connection says online, working, or paired-but-silent in plain words', async () => {
+  const silent = { ...WORKER, online: false, last_seen_at: Date.now() / 1000 - 600 };
+  const never = { ...WORKER, online: false, last_seen_at: null };
+  const cases = [
+    [{ ...WORKER, current_job: { jobId: 'job_7', phase: 'generating' } }, /answered .*working on job_7/],
+    [WORKER, /answered .*ready for work/],
+    [silent, /paired but silent — last checked in .*Check that Chrome is open/],
+    [never, /never contacted this Gateway.*check the address and paste the token again/],
+    [{ ...WORKER, has_live_token: false }, /has no live token — pair it again/],
+  ];
+  for (const [worker, pattern] of cases) {
+    const app = page({ answers: [{ enabled: true, online_seconds: 90, workers: [worker] }] });
+    await app.context.ewTest({ dataset: { ewTest: worker.worker_id, ewTestIndex: '0' }, disabled: false });
+    assert.match(app.nodes['ew-test-0'].textContent, pattern);
+    assert.equal(app.nodes['ew-test-0'].hidden, false, 'the answer stays under the worker it is about');
+  }
+});
+
+test('Test connection on an off gateway names where to turn workers on', async () => {
+  const app = page({ answers: [{ enabled: false, workers: [] }] });
+  await app.context.ewTest({ dataset: { ewTest: 'w', ewTestIndex: '1' }, disabled: false });
+  assert.match(app.nodes['ew-test-1'].textContent, /Settings → Browser workers/);
+});
+
+test('every card carries Test, and the pairing hint names the address and the one-time token', async () => {
+  const app = page({ answers: [{ enabled: false, workers: [] }] });
+  assert.ok(app.context.ewCard(WORKER).includes('data-ew-test="chrome-&lt;a&gt;"'), 'no Test action on the card');
+  assert.ok(source.includes('id="ew-base"'), 'the pairing hint has no address slot');
+  assert.ok(source.includes('paste the token together with this address'), 'the pairing hint is missing');
+  assert.ok(source.includes('Pair shows a token <b>once</b>'), 'the one-time token is not said before pairing');
+  await app.context.loadExtensionWorkers();
+  assert.equal(app.nodes['ew-base'].textContent, 'http://127.0.0.1:8787',
+    'the hint shows the address the extension must point at');
 });
