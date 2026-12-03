@@ -10,6 +10,16 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.318 — 2026-12-03
+
+- **The browser workers' own model lists are the catalogue now** (row 20261203-3). Each paired video or image worker reports the Flow models it actually captured, and the Gateway serves the union of the online workers' reports — the copied snapshot files are only the fallback while nobody has reported. A model the report does not list is no longer offered, and one a worker no longer reports drops out.
+- **Video models carry the worker's own facts.** Mode (text or image), durations and aspect ratios come from the report; resolution stays the worker's own judgement as in 0.2.317, because the video wire does not report it.
+- **An image claim uses the reported model ids.** A model id the live report carries is accepted with its reported aspect ratios and reference-image limit; an id the report does not list is refused before it spends anything.
+- **The Workers page says what each worker reported**: how many models, and when it observed them, or that the copied list is still in use.
+- **What still waits:** the catalogue only becomes live when the installed extension sends the report. The image extension must send it — its discovery still falls back on a label match at `flow-exec.js:198` — and that fix is the Extensions lead's, not this app's. Until then the image catalogue remains the copied list.
+
+---
+
 ## 0.2.317 — 2026-12-03
 
 - **A browser worker now receives the resolution it was asked for.** The extension video records publish no resolutions, and the adapter refused every value — the deadlock in row 20261203-2. What the record does not publish is left to the worker, whose own captured Flow key is the authority and refuses what it cannot capture in its own words; an empty value is still refused here.

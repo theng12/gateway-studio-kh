@@ -30,6 +30,7 @@ than the provider's current schema is stale — re-read it rather than editing f
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -238,14 +239,60 @@ _BY_MODEL: dict[tuple[str, str], VideoCapability] = {
 }
 
 
+def _reported_record(model: dict) -> VideoCapability:
+    """A record from what a live worker reported for its own Flow model.
+
+    Every reported fact is used and nothing else is invented: a model with no captured duration
+    is published with none (and so cannot be picked, which is what the extension itself requires).
+    """
+    text = model.get("mode", "text") == "text"
+    durations = tuple(model.get("durations") or ())
+    step = 1
+    if len(durations) > 1:
+        gaps = {later - earlier for earlier, later in zip(durations, durations[1:])}
+        # A closed range can only state an evenly spaced list; anything else publishes no duration.
+        durations, step = (durations, gaps.pop()) if len(gaps) == 1 else ((), 1)
+    observed = model.get("observed_at")
+    return VideoCapability(
+        provider_id=EXTENSION_PROVIDER_ID,
+        model_id=model["id"],
+        modes=("text-to-video",) if text else ("reference-to-video",),
+        aspect_ratios=tuple(model.get("aspect_ratios") or ()),
+        output_counts=(1,),
+        duration_min=durations[0] if durations else 0,
+        duration_max=durations[-1] if durations else 0,
+        duration_step=step,
+        duration_default=durations[0] if len(durations) == 1 else None,
+        reference_field=None if text else "referenceImages",
+        # The video wire reports no reference limit today; its capture path takes one picture.
+        max_reference_images=0 if text else int(model.get("max_reference_images") or 1),
+        reference_kinds=() if text else ("image",),
+        source=PROVIDER,
+        source_date=time.strftime("%Y-%m-%d", time.gmtime(observed)) if observed else "",
+    )
+
+
 def for_model(provider_id: str, model_id: str) -> VideoCapability | None:
     """The record for one model, or `None` — meaning **nobody has described it here**.
 
     `None` is not "no capabilities". It is the gateway saying it holds no published answer, which
     is why the caller must publish nothing rather than a default (AGENTS: a value a provider does
     not state is `null`, never a plausible guess).
+
+    For the browser-extension provider the online workers' own listing wins (row 20261203-3):
+    a model they report gets their facts, and a model they do not list is `None` even when the
+    copied snapshot still carries it.
     """
-    return _BY_MODEL.get((str(provider_id or ""), str(model_id or "").strip("/")))
+    provider_id, model_id = str(provider_id or ""), str(model_id or "").strip("/")
+    if provider_id == EXTENSION_PROVIDER_ID:
+        from . import extension_workers  # late: it owns the worker inventory
+
+        model = extension_workers.reported_model(provider_id, model_id)
+        if model is not None:
+            return _reported_record(model)
+        if extension_workers.reported_models(provider_id) is not None:
+            return None
+    return _BY_MODEL.get((provider_id, model_id))
 
 
 def audio_switch(record: VideoCapability) -> list[dict[str, object]]:

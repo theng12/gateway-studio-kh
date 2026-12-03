@@ -22,12 +22,25 @@ from .base import BackendError, BackendRequest, BackendResult, staged_bytes, STA
 
 _POLL_SECONDS = 1.0
 
-#: Image capability records, loaded once from the copied Relay catalogue.
+#: Image capability records, loaded once from the copied Relay catalogue — the no-worker fallback.
 _IMAGE_MODELS_PATH = Path(__file__).parent.parent / "extension_image_models.json"
 _IMAGE_DATA = json.loads(_IMAGE_MODELS_PATH.read_text())
-_IMAGE_KEYS = {m["key"] for m in _IMAGE_DATA["models"]}
 _IMAGE_MAX_REFS = int(_IMAGE_DATA["max_reference_images"])
 _IMAGE_ASPECTS = tuple(_IMAGE_DATA["aspect_ratios"])
+
+
+def _image_model_record(model_key: str) -> dict | None:
+    """The model's own row: a worker's live report when one exists, else the copied snapshot.
+
+    Row 20261203-3: once the image worker reports its captured listing, that listing is the whole
+    truth — a key it does not carry is refused even if the snapshot still names it.
+    """
+    live = ew.reported_model("story-studio-image", model_key)
+    if live is not None:
+        return live
+    if ew.reported_models("story-studio-image") is not None:
+        return None
+    return next((m for m in _IMAGE_DATA["models"] if m["key"] == model_key), None)
 
 #: Audio capability records, loaded once from the copied Relay catalogue.
 _AUDIO_MODELS_PATH = Path(__file__).parent.parent / "extension_audio_models.json"
@@ -203,16 +216,19 @@ def _image_payload(request: BackendRequest, references: list[dict[str, str]]) ->
     refused here, before any worker sees it (the extension would otherwise improvise and spend)."""
     params = request.params
     model_key = request.model_id
-    if model_key not in _IMAGE_KEYS:
+    record = _image_model_record(model_key)
+    if record is None:
         raise _refuse(f"{model_key} has no capability record; it is not selectable")
+    aspects = tuple(record.get("aspect_ratios") or _IMAGE_ASPECTS)
+    max_refs = record.get("max_reference_images", _IMAGE_MAX_REFS)
     prompt = str(params.get("prompt") or "")
     if not prompt:
         raise _refuse("an image generation needs a prompt")
-    aspect = params.get("aspect_ratio") or _IMAGE_ASPECTS[0]
-    if aspect not in _IMAGE_ASPECTS:
-        raise _refuse(f"image models publish {', '.join(_IMAGE_ASPECTS)}; {aspect} was asked for")
-    if len(references) > _IMAGE_MAX_REFS:
-        raise _refuse(f"image models take at most {_IMAGE_MAX_REFS} reference image(s); "
+    aspect = params.get("aspect_ratio") or aspects[0]
+    if aspect not in aspects:
+        raise _refuse(f"image models publish {', '.join(aspects)}; {aspect} was asked for")
+    if len(references) > max_refs:
+        raise _refuse(f"image models take at most {max_refs} reference image(s); "
                       f"{len(references)} were named")
     # Optional provider: Relay's image contract allows only 'flow'. Never overwrite silently.
     provider = str(params.get("provider") or "flow").strip()

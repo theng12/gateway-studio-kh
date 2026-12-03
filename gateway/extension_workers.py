@@ -116,6 +116,90 @@ def audio_inventory(value: Any, now: float) -> dict:
     return clean
 
 
+#: The extension providers whose model catalogue is the workers' own live listing (row 20261203-3).
+INVENTORY_PROVIDERS = {"story-studio-video": "video", "story-studio-image": "image"}
+_INVENTORY_KINDS = frozenset(INVENTORY_PROVIDERS.values())
+
+_INVENTORY_FUTURE_SKEW = 60.0   # seconds of clock skew tolerated on `observedAt`
+
+
+def _inventory_timestamp(observed: Any, now: float) -> float:
+    if not isinstance(observed, str) or len(observed) > 40:
+        raise ValueError("inventory observedAt must be an ISO-8601 timestamp with a zone")
+    try:
+        stamp = datetime.fromisoformat(observed.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("inventory observedAt must be an ISO-8601 timestamp with a zone") from None
+    if stamp.tzinfo is None:
+        raise ValueError("inventory observedAt must carry a zone")
+    # The heartbeat's seen time is the liveness; this is when the capture was taken, so an old
+    # capture stays honest (the console shows its age) and only a future one is refused.
+    if stamp.timestamp() > now + _INVENTORY_FUTURE_SKEW:
+        raise ValueError("inventory observedAt is in the future")
+    return stamp.timestamp()
+
+
+def _inventory_id(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 200 \
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(f"inventory {field_name} must be a nonempty exact id")
+    return value.strip()
+
+
+def model_inventory(value: Any, kind: str, now: float) -> dict:
+    """One worker's live Flow model listing: the models it can actually run, observed by itself.
+
+    Only a real capture is accepted (`source: "live"`). A fallback list is a guess, so it is never
+    sent (the extensions drop it) and is refused here: it would replace the catalogue with fiction.
+    """
+    if kind not in _INVENTORY_KINDS:
+        raise ValueError("a model inventory belongs to a video or image worker")
+    if not isinstance(value, dict) or value.get("source") != "live":
+        raise ValueError("inventory must be a live observation (source: live)")
+    observed_at = _inventory_timestamp(value.get("observedAt"), now)
+    rows = value.get("models")
+    if not isinstance(rows, list) or not rows or len(rows) > 200:
+        raise ValueError("inventory models must be a list of 1 to 200 models")
+    models, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("each inventory model must be an object")
+        model_id = _inventory_id(row.get("id"), "id")
+        if model_id in seen:
+            raise ValueError(f"inventory lists {model_id} twice")
+        seen.add(model_id)
+        label = row.get("label")
+        if not isinstance(label, str) or not label.strip() or len(label) > 200:
+            raise ValueError(f"inventory model {model_id} needs a label")
+        if row.get("modality") != kind:
+            raise ValueError(f"inventory model {model_id} must be a {kind} model on this worker")
+        clean = {"id": model_id, "label": label.strip(), "modality": kind}
+        mode = row.get("mode")
+        if mode is not None:
+            if mode not in ("text", "image"):
+                raise ValueError(f"inventory model {model_id} mode must be text or image")
+            clean["mode"] = mode
+        durations = row.get("durationsSec")
+        if durations is not None:
+            if not isinstance(durations, list) or not durations or len(durations) > 32 \
+                    or any(type(seconds) is not int or not 0 < seconds <= 3600 for seconds in durations):
+                raise ValueError(f"inventory model {model_id} durationsSec must be whole seconds 1-3600")
+            clean["durations"] = tuple(sorted(set(durations)))
+        ratios = row.get("aspectRatios")
+        if ratios is not None:
+            if not isinstance(ratios, list) or not ratios or len(ratios) > 32 or any(
+                    not isinstance(ratio, str) or not ratio.strip() or len(ratio) > 20 for ratio in ratios):
+                raise ValueError(f"inventory model {model_id} aspectRatios must be nonempty strings")
+            clean["aspect_ratios"] = tuple(dict.fromkeys(ratio.strip() for ratio in ratios))
+        max_refs = row.get("maxReferenceImages")
+        if max_refs is not None:
+            if type(max_refs) is not int or not 0 <= max_refs <= 1024:
+                raise ValueError(f"inventory model {model_id} maxReferenceImages must be 0-1024")
+            clean["max_reference_images"] = max_refs
+        models.append(clean)
+    return {"observed_at": observed_at, "received_at": now, "models": tuple(models)}
+
+
 # ---------------------------------------------------------------------------
 # Tokens: one per worker, bound to its id and kind, stored hashed, revocable
 # ---------------------------------------------------------------------------
@@ -340,6 +424,41 @@ class _Broker:
             entry = self.workers.get(worker_id)
             if entry is not None and (token_id is None or entry.get("_token_id") == token_id):
                 entry.pop("audio_inventory", None)
+                entry.pop("model_inventory", None)
+
+    def reported_models(self, kind: str) -> list[dict] | None:
+        """The union of online workers' reported models for one kind; `None` when none reported.
+
+        One worker's row replaces another's for the same id only when its capture is newer. A
+        worker that has gone silent drops out, so the list follows who is actually online.
+        """
+        with admin_session._lock, self._lock:
+            rows, now = _rows(), time.time()
+            found: dict[str, tuple[float, dict]] = {}
+            for entry in self.workers.values():
+                if entry.get("kind") != kind or not _current_worker(entry, rows):
+                    continue
+                if now - entry.get("seen_at", 0) >= online_seconds():
+                    continue
+                data = entry.get("model_inventory")
+                if not data:
+                    continue
+                for model in data["models"]:
+                    previous = found.get(model["id"])
+                    if previous is None or data["observed_at"] >= previous[0]:
+                        found[model["id"]] = (data["observed_at"], {**model, "observed_at": data["observed_at"]})
+            return [model for _at, model in sorted(
+                found.values(), key=lambda pair: (pair[1]["label"].lower(), pair[1]["id"]))] or None
+
+    def model_inventory_status(self, worker_id: str) -> dict:
+        with admin_session._lock, self._lock:
+            entry = self.workers.get(worker_id, {})
+            data = entry.get("model_inventory")
+            if not data or not _current_worker(entry, _rows()):
+                return {}
+            return {"observed_at": data["observed_at"],
+                    "fresh": time.time() - entry.get("seen_at", 0) < online_seconds(),
+                    "model_count": len(data["models"])}
 
     def online(self, kind: str) -> bool:
         cutoff = time.time() - online_seconds()
@@ -468,6 +587,10 @@ class _Broker:
     def report(self, worker: dict, body: dict) -> None:
         telemetry = body.get("telemetry")
         state = telemetry.get("state") if isinstance(telemetry, dict) else None
+        # The workers' own live model listing (row 20261203-3): what the catalogue is served from.
+        inventory = telemetry.get("inventory") if isinstance(telemetry, dict) else None
+        if inventory is not None:
+            inventory = model_inventory(inventory, worker["kind"], time.time())
         normalized = extension_accounts.worker_state(state, now=time.time()) if state is not None else None
         if "account" in body:
             observation = extension_accounts.account(body["account"], now=time.time())
@@ -483,6 +606,14 @@ class _Broker:
                 previous = entry.get("state")
                 if previous is None or normalized["observed_at"] > previous["observed_at"]:
                     entry["state"], entry["state_received_at"] = normalized, time.time()
+        if inventory is not None:
+            with admin_session._lock, self._lock:
+                if not _current_worker(worker, _rows()):
+                    raise PermissionError("worker token revoked")
+                entry = self._entry(worker)
+                previous = entry.get("model_inventory")
+                if previous is None or inventory["observed_at"] >= previous["observed_at"]:
+                    entry["model_inventory"] = inventory
 
     def observe_account(self, worker: dict, value: Any) -> None:
         from . import runtime
@@ -594,6 +725,23 @@ broker = _Broker()
 
 def reset_for_tests() -> None:
     broker.reset()
+
+
+def reported_models(provider_id: str) -> list[dict] | None:
+    """The union of online workers' reported models for one extension provider, or `None`.
+
+    `None` means no online worker has reported a live inventory, and only then do the copied
+    snapshot files (`extension_video_models.json`, `extension_image_models.json`) keep their
+    role as the no-worker fallback. Once a report exists it is the whole truth for that provider:
+    a model the report does not list is not offered, whatever the file says (row 20261203-3).
+    """
+    kind = INVENTORY_PROVIDERS.get(str(provider_id or ""))
+    return broker.reported_models(kind) if kind else None
+
+
+def reported_model(provider_id: str, model_id: str) -> dict | None:
+    model_id = str(model_id or "").strip("/")
+    return next((m for m in reported_models(provider_id) or () if m["id"] == model_id), None)
 
 
 # ---------------------------------------------------------------------------
@@ -1077,6 +1225,9 @@ def _admin_routes() -> None:
                 entry["audio_inventory"] = broker.inventory_status(str(entry["worker_id"]))
                 entry["audio_admission_ready"] = False
                 entry["audio_admission_reason"] = "Discovery does not establish compatible model/voice pairs or required provider limits"
+            elif entry["kind"] in _INVENTORY_KINDS:
+                # What this worker reported as its live Flow listing; the catalogue is built from it.
+                entry["inventory"] = broker.model_inventory_status(str(entry["worker_id"]))
         view = manager_view(list(known))
         controls = {entry["worker_id"]: entry for entry in view["workers"]}
         return {"enabled": True, "lease_seconds": lease_seconds(),

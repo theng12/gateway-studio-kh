@@ -232,16 +232,22 @@ class ModelInventory:
 
         merged: dict[str, dict[str, Any]] = {}
 
-        for curated in definition.static_models:
+        curated_rows = definition.static_models
+        if definition.kind == KIND_CHROME_EXTENSION:
+            # Row 20261203-3: the workers' own live listing replaces the copied snapshot as soon
+            # as one is reported; the file keeps its role only as the no-worker fallback.
+            from .. import extension_workers  # late: extension_workers reads the model records
+            curated_rows = extension_workers.reported_models(provider_id) or curated_rows
+
+        for curated in curated_rows:
             model_id = str(curated["id"])
             merged[model_id] = {
                 "model_id": model_id,
-                "display_name": curated.get("display_name", model_id),
-                "modality": curated.get("modality", definition.modalities[0]),
+                "display_name": curated.get("label") or curated.get("display_name") or model_id,
+                "modality": curated.get("modality") or definition.modalities[0],
                 "source": "curated",
                 "raw": {},
             }
-
         cached = self.cached(provider_id)
         for item in cached.get("models") or []:
             if not isinstance(item, dict) or not item.get("model_id"):
