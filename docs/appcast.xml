@@ -11,6 +11,17 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.317</title>
+      <pubDate>Thu, 03 Dec 2026 09:06:51 +0000</pubDate>
+      <sparkle:version>0.2.317</sparkle:version>
+      <sparkle:shortVersionString>0.2.317</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **A browser worker now receives the resolution it was asked for.** The extension video records publish no resolutions, and the adapter refused every value — the deadlock in row 20261203-2. What the record does not publish is left to the worker, whose own captured Flow key is the authority and refuses what it cannot capture in its own words; an empty value is still refused here.
+- **Switching a browser-extension provider on serves its curated models with it** (row 20261203-4). An explicit per-model decision still wins in either direction, so nothing already switched on or off changes.
+- **What this does not fix, said plainly:** images still wait on the extension. The Gateway offers the models in its copied catalogue (NARWHAL, GEM_PIX_2), while the installed image extension (0.50.36, bundled by Relay 0.3.41) knows only BELUGA and HARBOR_SEAL and does not send its inventory to the Gateway — it is a local storage key, not a heartbeat field. The catalogue becomes live in 0.2.318 once the extension reports its inventory; until then, and until Relay ships that extension, image claims cannot succeed.]]></description>
+      <enclosure url="[exited with code 0]" length="70638425" type="application/octet-stream" sparkle:edSignature="v4J3thSnCYtDNCaPLpK4JUJY7fPoG9bxfF2zmFStGyTz3QBrGxPiApVJ3Xx9nniJtPiAmYXp+d5nz0ich+dqAA==" />
+    </item>
+    <item>
       <title>Version 0.2.316</title>
       <pubDate>Thu, 03 Dec 2026 08:19:16 +0000</pubDate>
       <sparkle:version>0.2.316</sparkle:version>
