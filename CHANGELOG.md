@@ -17,6 +17,7 @@ every feature title, and they are left as they were written.
 - **An image claim uses the reported model ids.** A model id the live report carries is accepted with its reported aspect ratios and reference-image limit; an id the report does not list is refused before it spends anything.
 - **The Workers page says what each worker reported**: how many models, and when it observed them, or that the copied list is still in use.
 - **What still waits:** the catalogue only becomes live when the installed extension sends the report. The image extension must send it — its discovery still falls back on a label match at `flow-exec.js:198` — and that fix is the Extensions lead's, not this app's. Until then the image catalogue remains the copied list.
+- **0.2.317's fixes are in this release too.** A video worker now receives the resolution it was asked for, and switching a browser-extension provider on carries its catalogue with it. Moving from 0.2.317 to this one keeps both.
 
 ---
 
