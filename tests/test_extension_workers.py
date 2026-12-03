@@ -109,13 +109,18 @@ class SwitchAndAuthTests(_Base):
                                              headers=self.auth("gw-key")).status_code, 401)
         self.assertEqual(self.client.get("/api/workers/health", headers=self.auth()).status_code, 200)
 
-    def test_token_is_stored_hashed_never_echoed(self):
-        text = (APP_SUPPORT / "extension-workers.json").read_text()
-        self.assertNotIn(self.token, text)
-        self.assertEqual(oct((APP_SUPPORT / "extension-workers.json").stat().st_mode & 0o777), "0o600")
+    def test_token_is_kept_owner_only_and_readable_again_on_this_mac(self):
+        """Owner, 2026-12-03: "no need to make it not show again … it's on my own computer"."""
+        path = APP_SUPPORT / "extension-workers.json"
+        self.assertIn(self.token, path.read_text(), "the token is kept so it can be shown again")
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
         local = TestClient(api.app, client=("127.0.0.1", 40001))
-        status = local.get("/admin/api/extension-workers").json()
-        self.assertNotIn(self.token, json.dumps(status))
+        row = local.get("/admin/api/extension-workers").json()["workers"][0]
+        self.assertEqual(row["token"], self.token, "the app on this Mac can show it")
+        # Never to a caller off this Mac, and never on the worker wire itself.
+        remote = self.client.get("/admin/api/extension-workers")
+        self.assertIn(remote.status_code, (401, 403))
+        self.assertNotIn(self.token, remote.text)
         self.assertNotIn(self.token, json.dumps(self.client.get("/api/workers/health",
                                                                  headers=self.auth()).json()))
 
@@ -131,6 +136,46 @@ class SwitchAndAuthTests(_Base):
 
     def test_token_bound_to_its_worker_and_kind(self):
         self.assertEqual(self.claim(worker="chrome-b").status_code, 403)
+
+
+class StaleRowTests(_Base):
+    """An unpaired worker is a tombstone, not a broken worker: it can be removed, and it is."""
+
+    def test_remove_refuses_a_live_token_and_says_unpair_first(self):
+        local = TestClient(api.app, client=("127.0.0.1", 40001))
+        answer = local.post("/admin/api/extension-workers/chrome-a/remove")
+        self.assertEqual(answer.status_code, 409)
+        self.assertEqual(answer.json()["code"], "WORKER_HAS_LIVE_TOKEN")
+
+    def test_after_unpair_remove_takes_the_row_off_the_list(self):
+        ew.revoke("chrome-a")
+        local = TestClient(api.app, client=("127.0.0.1", 40001))
+        self.assertGreaterEqual(local.post("/admin/api/extension-workers/chrome-a/remove").json()["removed"], 1)
+        ids = [row["worker_id"] for row in local.get("/admin/api/extension-workers").json()["workers"]]
+        self.assertNotIn("chrome-a", ids)
+
+    def test_remove_of_an_unknown_worker_is_404(self):
+        local = TestClient(api.app, client=("127.0.0.1", 40001))
+        self.assertEqual(local.post("/admin/api/extension-workers/ghost/remove").status_code, 404)
+
+    def test_remove_is_this_macs_app_only(self):
+        ew.revoke("chrome-a")
+        answer = self.client.post("/admin/api/extension-workers/chrome-a/remove")
+        self.assertIn(answer.status_code, (401, 403))
+
+    def test_an_unpaired_never_seen_row_older_than_a_day_is_tidied_on_read(self):
+        ew.revoke("chrome-a")
+        path = APP_SUPPORT / "extension-workers.json"
+        data = json.loads(path.read_text())
+        for row in data["workers"].values():
+            if row.get("worker_id") == "chrome-a":
+                row["revoked_at"] = time.time() - 25 * 3600
+        path.write_text(json.dumps(data))
+        local = TestClient(api.app, client=("127.0.0.1", 40001))
+        with self.assertLogs("gateway.extension_workers", level="WARNING") as records:
+            rows = local.get("/admin/api/extension-workers").json()["workers"]
+        self.assertNotIn("chrome-a", [row["worker_id"] for row in rows])
+        self.assertRegex(records.output[0], r"removed \d+ unpaired row")
 
 
 class ClaimTests(_Base):

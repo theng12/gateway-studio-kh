@@ -49,16 +49,39 @@ class ConsoleHints(unittest.TestCase):
 
     def test_pairing_hints_say_once_the_address_and_what_working_looks_like(self):
         self.assertIn('id="ew-base"', CONSOLE)
-        self.assertIn("paste the token together with this address", CONSOLE)
+        self.assertIn("paste the token and this address", CONSOLE)
+        self.assertIn("the extension fills it in by itself on its first", CONSOLE)
         self.assertIn("Pair shows a token <b>once</b>", CONSOLE)
-        self.assertIn("reads <b>online</b> with the time it last checked in", CONSOLE)
+        self.assertIn("reads <b>online</b> with the", CONSOLE)
+        self.assertIn("time it last checked in", CONSOLE)
 
-    def test_test_connection_distinguishes_working_silent_and_never_seen(self):
+    def test_test_connection_distinguishes_the_five_answers(self):
+        """Connected, token refused, unknown id, unreachable and switched off must not collapse."""
         self.assertIn("async function ewTest(", CONSOLE)
-        self.assertIn("ready for work", CONSOLE)
+        self.assertIn("and is claiming work now", CONSOLE)
+        self.assertIn("Token refused", CONSOLE)
+        self.assertIn("Unknown worker id", CONSOLE)
+        self.assertIn("Gateway unreachable", CONSOLE)
+        self.assertIn("Settings → Browser workers", CONSOLE)   # the off answer
         self.assertIn("paired but silent", CONSOLE)
         self.assertIn("never contacted this Gateway", CONSOLE)
         self.assertIn("data-ew-test", CONSOLE, "the card carries the action")
+
+    def test_a_stranded_token_is_its_own_state_with_the_way_out_visible(self):
+        """Owner, 2026-12-03: readable again any time; a stale row must not read as broken."""
+        self.assertIn("needs the token", CONSOLE)
+        self.assertIn("Paired, but the extension has not used this token yet", CONSOLE)
+        self.assertIn("Unpaired — its token no longer works. Pair it again, or Remove takes it off this list.", CONSOLE)
+        self.assertIn(">New token<", CONSOLE)
+        self.assertIn("private worker-token file", CONSOLE)
+        self.assertIn("Show or Copy it again", CONSOLE)
+        self.assertIn("The old token stops working now, and the extension must be updated", CONSOLE)
+        self.assertIn("if (!ok) return;", CONSOLE, "declining the confirm posts nothing")
+
+    def test_remove_says_what_is_deleted_and_what_stays(self):
+        self.assertIn("async function ewRemove(", CONSOLE)
+        self.assertIn("/remove`", CONSOLE)
+        self.assertIn("Its unpaired token record is deleted; jobs it finished stay in Jobs", CONSOLE)
 
     def test_test_connection_is_a_read(self):
         """It must never claim a job or spend credits: the only call it makes is the status GET."""

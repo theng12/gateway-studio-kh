@@ -27,7 +27,7 @@ function el(value = '') {
     type: 'text', setAttribute() {}, getAttribute() { return null; } };
 }
 
-function page({ inApp = true, answers = [] } = {}) {
+function page({ inApp = true, answers = [], confirmValue = true } = {}) {
   const nodes = Object.fromEntries(['ew-workers', 'ew-pair', 'ew-token', 'ew-token-value', 'ew-token-label',
     'ew-msg', 'ew-worker-id', 'ew-kind', 'ew-manager', 'ew-manager-id', 'ew-accounts',
     'ew-pair-toggle', 'ew-more-btn', 'ew-status', 'ew-test-0', 'ew-test-1', 'ew-base'].map(id => [id, el()]));
@@ -36,6 +36,7 @@ function page({ inApp = true, answers = [] } = {}) {
   const context = {
     esc, IN_APP: inApp, Date, JSON, Math,
     location: { origin: 'http://127.0.0.1:8787' },
+    confirm: () => confirmValue,
     document: {
       getElementById: id => nodes[id] || null,
       querySelectorAll: selector => selector === '[data-ew-scope]:checked' ? scope : [],
@@ -82,10 +83,11 @@ test('a minted token is masked, and Show reveals it without losing the value', a
   assert.equal(btn.textContent, 'Show');
 });
 
-test('the page says plainly that a token cannot be read again', () => {
-  assert.ok(source.includes('stored as a hash'), 'the hash explanation is missing');
-  assert.ok(source.includes('never read again'), 'the reason it cannot be re-shown is missing');
-  assert.ok(source.includes('Rotate'), 'no rotate path is offered');
+test('the page says the saved token can be shown again on this Mac', () => {
+  assert.ok(source.includes('private worker-token file'), 'where it is kept is missing');
+  assert.ok(source.includes('Show or Copy it again'), 'the owner’s call is missing');
+  assert.ok(source.includes('Rotate replaces it'), 'rotate is explained');
+  assert.ok(!source.includes('never read again'), 'the old one-show promise is gone');
 });
 
 test('Rotate posts the same worker and kind, shows a new token, and says dispatch is off', async () => {
@@ -305,11 +307,11 @@ test('Test connection says online, working, or paired-but-silent in plain words'
   const silent = { ...WORKER, online: false, last_seen_at: Date.now() / 1000 - 600 };
   const never = { ...WORKER, online: false, last_seen_at: null };
   const cases = [
-    [{ ...WORKER, current_job: { jobId: 'job_7', phase: 'generating' } }, /answered .*working on job_7/],
-    [WORKER, /answered .*ready for work/],
+    [{ ...WORKER, current_job: { jobId: 'job_7', phase: 'generating' } }, /Connected — .*answered .*working on job_7/],
+    [WORKER, /Connected — .*answered .*claiming work now/],
     [silent, /paired but silent — last checked in .*Check that Chrome is open/],
     [never, /never contacted this Gateway.*check the address and paste the token again/],
-    [{ ...WORKER, has_live_token: false }, /has no live token — pair it again/],
+    [{ ...WORKER, has_live_token: false }, /Token refused — .*revoked or replaced/],
   ];
   for (const [worker, pattern] of cases) {
     const app = page({ answers: [{ enabled: true, online_seconds: 90, workers: [worker] }] });
@@ -329,9 +331,67 @@ test('every card carries Test, and the pairing hint names the address and the on
   const app = page({ answers: [{ enabled: false, workers: [] }] });
   assert.ok(app.context.ewCard(WORKER).includes('data-ew-test="chrome-&lt;a&gt;"'), 'no Test action on the card');
   assert.ok(source.includes('id="ew-base"'), 'the pairing hint has no address slot');
-  assert.ok(source.includes('paste the token together with this address'), 'the pairing hint is missing');
+  assert.ok(source.includes('paste the token and this address'), 'the pairing hint is missing');
+  assert.ok(source.includes('the extension fills it in by itself on its first'),
+    'the worker id needs no copying is said');
   assert.ok(source.includes('Pair shows a token <b>once</b>'), 'the one-time token is not said before pairing');
   await app.context.loadExtensionWorkers();
   assert.equal(app.nodes['ew-base'].textContent, 'http://127.0.0.1:8787',
     'the hint shows the address the extension must point at');
+});
+
+test('Test connection keeps unknown worker id, token refused and unreachable apart', async () => {
+  const unknown = page({ answers: [{ enabled: true, online_seconds: 90, workers: [] }] });
+  await unknown.context.ewTest({ dataset: { ewTest: 'ghost', ewTestIndex: '0' }, disabled: false });
+  assert.match(unknown.nodes['ew-test-0'].textContent, /Unknown worker id — the Gateway does not list ghost/);
+
+  const unreachable = page({ answers: [failure(0, 'network error')] });
+  await unreachable.context.ewTest({ dataset: { ewTest: 'w', ewTestIndex: '1' }, disabled: false });
+  assert.match(unreachable.nodes['ew-test-1'].textContent, /Gateway unreachable — network error/);
+});
+
+test('a token the extension never used reads "needs the token", with New token on the row', () => {
+  const never = { ...WORKER, online: false, last_seen_at: null };
+  const html = page({ inApp: true }).context.ewCard(never);
+  assert.match(html, /needs the token/);
+  assert.match(html, /Paired, but the extension has not used this token yet/);
+  assert.match(html, /copy it from Details into the extension/);
+  assert.match(html, />New token</, 'the rotate action sits on the row, not only in the menu');
+  assert.doesNotMatch(html, /offline · last seen never/, 'a stranded token is not drawn as a broken worker');
+});
+
+test('rotate asks first, says the old token dies, and declining posts nothing', async () => {
+  const declined = page({ confirmValue: false });
+  await declined.context.ewRotate('w', 'video', el());
+  assert.equal(declined.calls.length, 0);
+  const accepted = page({ answers: [{ token: 'ekw_new' }], confirmValue: true });
+  await accepted.context.ewRotate('w', 'video', el());
+  assert.equal(accepted.calls[0][1], 'POST');
+});
+
+test('a paired worker shows its saved token in Details, readable again any time', () => {
+  const html = page({ inApp: true }).context.ewCard({ ...WORKER, token: 'ekw_saved' });
+  assert.match(html, /id="ew-tok-0"/);
+  assert.match(html, /value="ekw_saved"/);
+  assert.match(html, />Show</);
+  assert.match(html, /data-ew-tok-copy="0"/);
+  assert.match(html, /The token is in Details — Show or Copy it any time/);
+});
+
+test('an unpaired worker says what it is and offers Remove on the row', () => {
+  const html = page({ inApp: true }).context.ewCard(
+    { ...WORKER, has_live_token: false, revoked_at: Date.now() / 1000 });
+  assert.match(html, /Unpaired — its token no longer works\. Pair it again, or Remove takes it off this list\./);
+  assert.match(html, /data-ew-remove="chrome-&lt;a&gt;"/);
+  assert.doesNotMatch(html, /id="ew-tok-0"/, 'a dead token is not offered for copying');
+});
+
+test('remove confirms first and posts to the remove route', async () => {
+  const declined = page({ confirmValue: false });
+  await declined.context.ewRemove('w', el());
+  assert.equal(declined.calls.length, 0);
+  const accepted = page({ confirmValue: true, answers: [{ ok: true, removed: 1 }, { workers: [] }] });
+  await accepted.context.ewRemove('w', el());
+  assert.deepEqual(accepted.calls[0], ['/extension-workers/w/remove', 'POST', undefined]);
+  assert.match(accepted.nodes['ew-msg'].textContent, /Removed w\. Its finished jobs stay in Jobs/);
 });

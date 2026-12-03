@@ -23,6 +23,7 @@ kept exactly; every addition is an optional field.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import secrets
@@ -40,6 +41,7 @@ from . import admin_session, extension_accounts
 from .config import APP_SUPPORT, get as config_get, request_is_loopback
 
 SWITCH = "GATEWAY_EXTENSION_WORKERS"
+log = logging.getLogger("gateway.extension_workers")
 #: The kinds a worker may serve. Video first (owner/Relay brief, 2026-11-09); image and audio added
 #: alongside (same wire, same credit rules, per-kind token scoping).
 KINDS = frozenset({"video", "image", "audio"})
@@ -156,6 +158,11 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None) -> s
                                               "created_at": now, "revoked_at": None,
                                               "dispatch_enabled": False,
                                               "credential_generation": uuid.uuid4().hex,
+                                              # Owner, 2026-12-03: the token must be readable again any
+                                              # time ("it's on my own computer"). Kept beside the digest
+                                              # in this file's 0600 door, the same way provider keys are;
+                                              # served only to a loopback (this Mac's app) caller.
+                                              **({"token": token} if kind != "manager" else {}),
                                               **({"worker_ids": sorted(set(worker_ids))} if kind == "manager" else {})}
         admin_session._write(_tokens_path(), {"workers": rows})
         broker.clear_inventory(worker_id)
@@ -175,6 +182,44 @@ def revoke(worker_id: str) -> int:
             admin_session._write(_tokens_path(), {"workers": rows})
         broker.clear_inventory(worker_id)
     return count
+
+
+def forget(worker_id: str) -> int:
+    """Delete an unpaired worker's token records, taking its row off the list.
+
+    A live token must be unpaired first: removing what still works would be a silent revoke.
+    Finished jobs live in the job store, not here, so its history is kept.
+    """
+    with admin_session._lock:
+        rows = _rows()
+        if any(row.get("worker_id") == worker_id and not row.get("revoked_at") for row in rows.values()):
+            raise ValueError("this worker still has a live token — unpair it first")
+        doomed = [key for key, row in rows.items() if row.get("worker_id") == worker_id]
+        for key in doomed:
+            del rows[key]
+        if doomed:
+            admin_session._write(_tokens_path(), {"workers": rows})
+            broker.workers.pop(worker_id, None)
+            broker.clear_inventory(worker_id)
+        return len(doomed)
+
+
+def _purge_stranded(rows: dict[str, dict]) -> int:
+    """Unpaired and never seen for a day is a tombstone nobody will pair again: take the row.
+
+    Called from the status read, so there is no timer and nothing runs when nobody looks.
+    """
+    cutoff = time.time() - 24 * 3600
+    seen = set(broker.workers)
+    doomed = [key for key, row in rows.items()
+              if row.get("revoked_at") and row["revoked_at"] < cutoff
+              and row.get("worker_id") not in seen]
+    for key in doomed:
+        del rows[key]
+    if doomed:
+        admin_session._write(_tokens_path(), {"workers": rows})
+        log.warning("browser-workers: removed %d unpaired row(s) never seen for 24 h", len(doomed))
+    return len(doomed)
 
 
 def worker_for(token: str) -> dict | None:
@@ -991,14 +1036,19 @@ def _admin_routes() -> None:
     from .admin import require_admin, require_local_app
 
     @router.get("/admin/api/extension-workers", dependencies=[Depends(require_admin)])
-    def extension_workers_status():
+    def extension_workers_status(request: Request):
         if not enabled():
             # Switched off is a state, not a missing route: the console shows the same explanation
             # without a failed request in its network log.
             return {"enabled": False, "workers": [], "accounts": []}
         cutoff = time.time() - online_seconds()
+        rows = _rows()
+        _purge_stranded(rows)
+        # The token is readable again by the owner's call (2026-12-03), and only to a caller on this
+        # Mac — the loopback console inside the app. A remote admin gets the row without it.
+        local = request_is_loopback(request)
         known: dict[str, dict[str, Any]] = {}
-        for row in sorted(_rows().values(), key=lambda r: r.get("created_at") or 0):
+        for row in sorted(rows.values(), key=lambda r: r.get("created_at") or 0):
             if row.get("kind") == "manager":
                 continue
             entry = known.setdefault(row.get("worker_id"), {"worker_id": row.get("worker_id"),
@@ -1008,6 +1058,8 @@ def _admin_routes() -> None:
             # The newest token's dates: when this worker's key was made, and revoked (null = live).
             entry["created_at"], entry["revoked_at"] = row.get("created_at"), row.get("revoked_at")
             entry["kind"] = row.get("kind")
+            if local and row.get("token"):
+                entry["token"] = row.get("token")   # newest token row wins, same as the dates
         for worker_id, seen in list(broker.workers.items()):
             entry = known.setdefault(worker_id, {"worker_id": worker_id, "kind": seen.get("kind"),
                                                  "has_live_token": False})
@@ -1117,6 +1169,20 @@ def _admin_routes() -> None:
         if not enabled():
             return _NOT_FOUND
         return {"ok": True, "revoked": revoke(worker_id)}
+
+    @router.post("/admin/api/extension-workers/{worker_id}/remove",
+                 dependencies=[Depends(require_local_app)])
+    def extension_workers_remove(worker_id: str):
+        """Take an unpaired worker off the list. A live token is unpaired first, never silently."""
+        if not enabled():
+            return _NOT_FOUND
+        try:
+            removed = forget(worker_id)
+        except ValueError as exc:
+            return _refusal(409, "WORKER_HAS_LIVE_TOKEN", str(exc))
+        if not removed:
+            return _refusal(404, "WORKER_NOT_FOUND", "no token records for that worker")
+        return {"ok": True, "removed": removed}
 
 
 
