@@ -10,6 +10,18 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.316 — 2026-12-03
+
+- **Settings has a Browser workers switch.** Turn Chrome-extension workers on inside the app instead of editing a file; it takes effect at once, and the help text names the `GATEWAY_EXTENSION_WORKERS` line it writes. A value set by the environment is shown as such, never overwritten.
+- **The Workers page says what it is waiting for.** Switched off, it names the switch and where to turn it on. Pairing says the token stays on the worker's row afterwards — paste it with this address into the extension, whose worker id the extension fills in by itself.
+- **Every worker has Test.** One press says which of these is true, in words: connected and claiming work; paired but silent; never contacted this Gateway; token refused; unknown worker id; the Gateway is unreachable; or browser workers are switched off.
+- **The token is readable again any time.** It is kept in this Mac's private worker-token file (owner-only permissions), and the row's Details can Show or Copy it. Rotate asks first and says the old token stops working and the extension must be updated.
+- **A token the extension never used is its own state.** The row reads "needs the token" with the copy hint and a New token action, instead of reading like an offline worker that broke.
+- **Unpaired workers can be removed.** Remove takes the row off the list after a confirmation that says the unpaired token record is deleted and finished jobs stay in Jobs; a live token must be unpaired first. An unpaired worker never seen for a day is tidied on its own with one log line.
+- No dispatch, routing or claim-pool change.
+
+---
+
 ## 0.2.315 — 2026-12-02
 
 - **The Fleet page is one line, the status buttons and the list.** It opens on "33 Macs · 21 working · 12 need attention", a search box, the buttons All / Working / Not working / Offline / Not answering / Behind on version / Lite mode, and one row a Mac — Not working first, one plain word a row. Everything else (view, sort, location, bulk actions, warnings, the flapping threshold, work orders, final rendering) is behind one More button; sites have their own Locations tab.
