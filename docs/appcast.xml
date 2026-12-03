@@ -11,6 +11,20 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.318</title>
+      <pubDate>Thu, 03 Dec 2026 09:37:48 +0000</pubDate>
+      <sparkle:version>0.2.318</sparkle:version>
+      <sparkle:shortVersionString>0.2.318</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **The browser workers' own model lists are the catalogue now** (row 20261203-3). Each paired video or image worker reports the Flow models it actually captured, and the Gateway serves the union of the online workers' reports — the copied snapshot files are only the fallback while nobody has reported. A model the report does not list is no longer offered, and one a worker no longer reports drops out.
+- **Video models carry the worker's own facts.** Mode (text or image), durations and aspect ratios come from the report; resolution stays the worker's own judgement as in 0.2.317, because the video wire does not report it.
+- **An image claim uses the reported model ids.** A model id the live report carries is accepted with its reported aspect ratios and reference-image limit; an id the report does not list is refused before it spends anything.
+- **The Workers page says what each worker reported**: how many models, and when it observed them, or that the copied list is still in use.
+- **What still waits:** the catalogue only becomes live when the installed extension sends the report. The image extension must send it — its discovery still falls back on a label match at `flow-exec.js:198` — and that fix is the Extensions lead's, not this app's. Until then the image catalogue remains the copied list.
+- **0.2.317's fixes are in this release too.** A video worker now receives the resolution it was asked for, and switching a browser-extension provider on carries its catalogue with it. Moving from 0.2.317 to this one keeps both.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.318/3c506741ed79-Gateway.Studio.KH-0.2.318-7b9a538f-202612030932.dmg" length="68614700" type="application/octet-stream" sparkle:edSignature="Cb8Q1B4WZTSX7yUsxpZzoBKBQVXGvvPEHjGc9Gw6iZ7jODx+IyNZtC1S+gBIqxX0v7zHIlWNR4YQxhuGxnJeCg==" />
+    </item>
+    <item>
       <title>Version 0.2.317</title>
       <pubDate>Thu, 03 Dec 2026 09:06:51 +0000</pubDate>
       <sparkle:version>0.2.317</sparkle:version>
@@ -19,7 +33,7 @@
       <description><![CDATA[- **A browser worker now receives the resolution it was asked for.** The extension video records publish no resolutions, and the adapter refused every value — the deadlock in row 20261203-2. What the record does not publish is left to the worker, whose own captured Flow key is the authority and refuses what it cannot capture in its own words; an empty value is still refused here.
 - **Switching a browser-extension provider on serves its curated models with it** (row 20261203-4). An explicit per-model decision still wins in either direction, so nothing already switched on or off changes.
 - **What this does not fix, said plainly:** images still wait on the extension. The Gateway offers the models in its copied catalogue (NARWHAL, GEM_PIX_2), while the installed image extension (0.50.36, bundled by Relay 0.3.41) knows only BELUGA and HARBOR_SEAL and does not send its inventory to the Gateway — it is a local storage key, not a heartbeat field. The catalogue becomes live in 0.2.318 once the extension reports its inventory; until then, and until Relay ships that extension, image claims cannot succeed.]]></description>
-      <enclosure url="[exited with code 0]" length="70638425" type="application/octet-stream" sparkle:edSignature="v4J3thSnCYtDNCaPLpK4JUJY7fPoG9bxfF2zmFStGyTz3QBrGxPiApVJ3Xx9nniJtPiAmYXp+d5nz0ich+dqAA==" />
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.317/572fc0d70f7d-Gateway.Studio.KH-0.2.317-d5c5f8b5-202612030903.dmg" length="70638425" type="application/octet-stream" sparkle:edSignature="v4J3thSnCYtDNCaPLpK4JUJY7fPoG9bxfF2zmFStGyTz3QBrGxPiApVJ3Xx9nniJtPiAmYXp+d5nz0ich+dqAA==" />
     </item>
     <item>
       <title>Version 0.2.316</title>
