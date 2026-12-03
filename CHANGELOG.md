@@ -10,6 +10,14 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.317 — 2026-12-03
+
+- **A browser worker now receives the resolution it was asked for.** The extension video records publish no resolutions, and the adapter refused every value — the deadlock in row 20261203-2. What the record does not publish is left to the worker, whose own captured Flow key is the authority and refuses what it cannot capture in its own words; an empty value is still refused here.
+- **Switching a browser-extension provider on serves its curated models with it** (row 20261203-4). An explicit per-model decision still wins in either direction, so nothing already switched on or off changes.
+- **What this does not fix, said plainly:** images still wait on the extension. The Gateway offers the models in its copied catalogue (NARWHAL, GEM_PIX_2), while the installed image extension (0.50.36, bundled by Relay 0.3.41) knows only BELUGA and HARBOR_SEAL and does not send its inventory to the Gateway — it is a local storage key, not a heartbeat field. The catalogue becomes live in 0.2.318 once the extension reports its inventory; until then, and until Relay ships that extension, image claims cannot succeed.
+
+---
+
 ## 0.2.316 — 2026-12-03
 
 - **Settings has a Browser workers switch.** Turn Chrome-extension workers on inside the app instead of editing a file; it takes effect at once, and the help text names the `GATEWAY_EXTENSION_WORKERS` line it writes. A value set by the environment is shown as such, never overwritten.
