@@ -97,7 +97,7 @@ class CatalogueShapeTests(unittest.TestCase):
                                   {"model_id": model_id, "display_name": model_id, "raw": {}})
 
     def test_image_row_has_zero_price_shape_and_is_chargeable(self):
-        row = self._row("image", "story-studio-image", "NARWHAL")
+        row = self._row("image", "story-studio-image", "BELUGA")
         # Zero-price shape: every price field present at zero (Story drops rows missing them).
         self.assertEqual(row.get("credits_per_image"), 0)
         self.assertEqual(row.get("minimum_credits"), 0)
@@ -150,7 +150,7 @@ class _PayloadChecks(unittest.TestCase):
 
 
 class ImagePayloadRefusalTests(_PayloadChecks):
-    def _request(self, model_id="NARWHAL", **params):
+    def _request(self, model_id="BELUGA", **params):
         return BackendRequest(
             provider_id="story-studio-image", model_id=model_id, modality="image",
             params={"prompt": "a cat", "aspect_ratio": "16:9", **params},
@@ -195,7 +195,7 @@ class ImagePayloadRefusalTests(_PayloadChecks):
 
     def test_invalid_flow_project_is_refused(self):
         req = BackendRequest(
-            provider_id="story-studio-image", model_id="NARWHAL", modality="image",
+            provider_id="story-studio-image", model_id="BELUGA", modality="image",
             params={"prompt": "a cat", "aspect_ratio": "16:9"}, values={},
             base_url="", checkpoint=None,
         )
@@ -207,7 +207,7 @@ class ImagePayloadRefusalTests(_PayloadChecks):
 
     def test_valid_flow_project_passes(self):
         req = BackendRequest(
-            provider_id="story-studio-image", model_id="NARWHAL", modality="image",
+            provider_id="story-studio-image", model_id="BELUGA", modality="image",
             params={"prompt": "a cat", "aspect_ratio": "16:9"}, values={},
             base_url="", checkpoint=None,
         )
@@ -231,7 +231,7 @@ class ImageReferenceSignatureTests(unittest.TestCase):
 
     def _req(self):
         return BackendRequest(
-            provider_id="story-studio-image", model_id="NARWHAL", modality="image",
+            provider_id="story-studio-image", model_id="BELUGA", modality="image",
             params={"prompt": "a cat", "aspect_ratio": "16:9"}, values={},
             base_url="", checkpoint=None,
         )

@@ -1,7 +1,7 @@
 {
   "_note": "Copied by script from Relay's tested TTS catalogue; never hand-edited. Re-copy when Relay's catalogue changes.",
   "source": "chrome-extensions/story-studio-audio-generator/src/lib/providers.js FISH_FALLBACK_MODELS + ELEVEN_FALLBACK_MODELS",
-  "source_sha256": "d978b5cf7cb9fd94d669fa710f4f67a3c0f2fc49d53751fe29e4abab2f2aade3",
+  "source_sha256": "a68b5b149b8db6e579f44bbb93cafb240183a29848b09029ddd43b753423664e",
   "source_date": "2026-11-09",
   "providers": {
     "fish": {
@@ -18,7 +18,7 @@
       "models": [
         {
           "key": "s2.1-pro",
-          "label": "Fish Audio S2.1 Pro - Free, newest"
+          "label": "Fish Audio S2.1 Pro (saved default)"
         },
         {
           "key": "s2-pro",

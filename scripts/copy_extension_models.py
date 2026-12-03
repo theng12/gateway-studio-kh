@@ -55,12 +55,12 @@ def _int(pattern: str, text: str, what: str, default=None):
 # --------------------------------------------------------------------------- image
 def _image_json(worktree: Path) -> dict:
     source = (worktree / "src/lib/providers.js").read_text()
-    block = _block(source, "FLOW_FALLBACK_MODELS = Object.freeze([")
-    rows = re.findall(r"\{ id: '([^']+)', internalId: '([^']+)', label: '([^']+)'", block)
+    block = _block(source, "FLOW_FALLBACK_MODELS = Object.freeze([", end="]);")
+    rows = re.findall(r"id:\s*'([^']+)',\s*internalId:\s*'([^']+)',\s*label:\s*'([^']+)'", block)
     if not rows:
         raise SystemExit("no Flow fallback models found; re-read Relay's catalogue shape")
     # Flow capabilities: maxReferences lives in the flow provider block.
-    flow_block = re.search(r"id: 'flow'.*?capabilities:\s*\{(.*?)\}", source, re.S)
+    flow_block = re.search(r"id:\s*'flow'.*?capabilities:\s*\{(.*?)\}", source, re.S)
     max_refs = _int(r"maxReferences:\s*(\d+)", flow_block.group(1) if flow_block else "",
                     "flow maxReferences")
     return {
@@ -69,7 +69,7 @@ def _image_json(worktree: Path) -> dict:
         "source": "chrome-extensions/story-studio-image-generator/src/lib/providers.js "
                   "FLOW_FALLBACK_MODELS",
         "source_sha256": _sha256(source),
-        "source_date": "2026-11-09",
+        "source_date": "2026-12-03",
         # Captured default (Relay image contract: "aspectRatio captured 16:9").
         "aspect_ratios": ["16:9"],
         "max_reference_images": max_refs,
