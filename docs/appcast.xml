@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.320</title>
+      <pubDate>Fri, 04 Dec 2026 10:26:40 +0000</pubDate>
+      <sparkle:version>0.2.320</sparkle:version>
+      <sparkle:shortVersionString>0.2.320</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Voice Library descriptions, multi-filtering, and sorting.** Full support for voice descriptions (with provider overrides), multi-criteria filtering (`tag`, `language`, `gender`, `enabled`, `shared`), and sorting across `/admin/api/voices`, the Web Admin UI, and the macOS menubar Voices window.
+- **Reliable Hub & Story propagation and fleet stability.** Updated voice descriptions, gender, and tags propagate cleanly to Story Studio KH and Hub Studio KH pickers, alongside standardized gateway configuration and fleet readiness fixes.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.320/b8008379175e-Gateway.Studio.KH-0.2.320-eef447d5-202612041024.dmg" length="69224845" type="application/octet-stream" sparkle:edSignature="WOItyqGqTLgvx4+c7c9mg1Nv7QXMT2ICnin7FnzuOEeXrWXJ+qAja2Bh4vDPt0Znh05/+oPLtITzvMn7LMUfAQ==" />
+    </item>
+    <item>
       <title>Version 0.2.319</title>
       <pubDate>Fri, 04 Dec 2026 09:31:33 +0000</pubDate>
       <sparkle:version>0.2.319</sparkle:version>
