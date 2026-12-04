@@ -232,7 +232,8 @@ def _rows() -> dict[str, dict]:
     return raw if isinstance(raw, dict) else {}
 
 
-def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None) -> str:
+def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
+         dispatch_enabled: bool = False) -> str:
     """A new token for this worker, **returned once** and stored only as its digest.
 
     Minting again for the same worker revokes its earlier token, so one worker has one key.
@@ -243,6 +244,8 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None) -> s
     if kind == "manager" and (not isinstance(worker_ids, list) or not worker_ids
             or len(worker_ids) > 128 or any(not isinstance(w, str) or not w or len(w) > 120 for w in worker_ids)):
         raise ValueError("a manager needs its explicit worker_ids scope (at most 128)")
+    if type(dispatch_enabled) is not bool:
+        raise ValueError("dispatch_enabled must be an explicit boolean")
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = time.time()
     with admin_session._lock:
@@ -260,7 +263,7 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None) -> s
                 row["revoked_at"] = now
         rows[admin_session._digest(token)] = {"worker_id": worker_id, "kind": kind,
                                               "created_at": now, "revoked_at": None,
-                                              "dispatch_enabled": False,
+                                              "dispatch_enabled": dispatch_enabled if kind != "manager" else False,
                                               "credential_generation": uuid.uuid4().hex,
                                               # Owner, 2026-12-03: the token must be readable again any
                                               # time ("it's on my own computer"). Kept beside the digest
@@ -271,6 +274,25 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None) -> s
         admin_session._write(_tokens_path(), {"workers": rows})
         broker.clear_inventory(worker_id)
     return token
+
+
+def set_dispatch(worker_id: str, enabled: bool) -> bool:
+    """Enable or pause job dispatch for a paired execution worker. Returns `False` if not paired."""
+    if type(enabled) is not bool:
+        raise ValueError("enabled must be an explicit boolean")
+    worker_id = str(worker_id or "").strip()
+    if not worker_id:
+        raise ValueError("worker_id is required")
+    with admin_session._lock:
+        rows = _rows()
+        matched = [row for row in rows.values()
+                   if row.get("worker_id") == worker_id and row.get("kind") in KINDS and not row.get("revoked_at")]
+        if not matched:
+            return False
+        for row in matched:
+            row["dispatch_enabled"] = enabled
+        admin_session._write(_tokens_path(), {"workers": rows})
+    return True
 
 
 def revoke(worker_id: str) -> int:
@@ -439,13 +461,18 @@ class _Broker:
                 if isinstance(version, str):
                     entry["extension_version"] = version[:40]
 
-    def clear_inventory(self, worker_id: str, token_id: str | None = None) -> None:
+    def clear_audio_inventory(self, worker_id: str, token_id: str | None = None) -> None:
+        self.clear_inventory(worker_id, token_id, audio_only=True)
+
+    def clear_inventory(self, worker_id: str, token_id: str | None = None,
+                        *, audio_only: bool = False) -> None:
         with self._lock:
             entry = self.workers.get(worker_id)
             if entry is not None and (token_id is None or entry.get("_token_id") == token_id):
                 entry.pop("audio_inventory", None)
-                entry.pop("model_inventory", None)
-                entry.pop("model_inventories", None)
+                if not audio_only:
+                    entry.pop("model_inventory", None)
+                    entry.pop("model_inventories", None)
 
     def reported_models(self, kind: str) -> list[dict] | None:
         """The union of online workers' reported models for one kind; `None` when none reported.
@@ -1409,11 +1436,35 @@ def _admin_routes() -> None:
                             "The pairing token is not valid. Read " + str(pairing.endpoint_path())
                             + " again; the Gateway rewrites it on launch.")
         body = await _json(request)
+        if "dispatch_enabled" in body and body["dispatch_enabled"] is not None:
+            if type(body["dispatch_enabled"]) is not bool:
+                return _refusal(422, "WORKER_INVALID", "dispatch_enabled must be an explicit boolean")
+            dispatch_enabled = body["dispatch_enabled"]
+        else:
+            dispatch_enabled = True
         try:
-            token = mint(str(body.get("worker_id") or ""), str(body.get("kind") or ""))
+            token = mint(str(body.get("worker_id") or ""), str(body.get("kind") or ""),
+                         dispatch_enabled=dispatch_enabled)
         except ValueError as exc:
             return _refusal(422, "WORKER_INVALID", str(exc))
-        return {"ok": True, "worker_id": body.get("worker_id"), "kind": body.get("kind"), "token": token}
+        return {"ok": True, "worker_id": body.get("worker_id"), "kind": body.get("kind"),
+                "dispatch_enabled": dispatch_enabled, "token": token}
+
+    @router.put("/admin/api/extension-workers/{worker_id}/dispatch",
+                dependencies=[Depends(require_local_app)])
+    async def extension_workers_dispatch(worker_id: str, request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        body = await _json(request)
+        if type(body.get("enabled")) is not bool:
+            return _refusal(422, "WORKER_CONTROL_INVALID", "enabled must be an explicit boolean")
+        try:
+            changed = set_dispatch(worker_id, body["enabled"])
+        except ValueError as exc:
+            return _refusal(422, "WORKER_CONTROL_INVALID", str(exc))
+        if not changed:
+            return _refusal(404, "WORKER_NOT_FOUND", "this worker has no live paired token")
+        return {"ok": True, "worker_id": worker_id, "dispatch_enabled": body["enabled"]}
 
     @router.delete("/admin/api/extension-workers/{worker_id}",
                    dependencies=[Depends(require_local_app)])

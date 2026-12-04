@@ -1,0 +1,11 @@
+{
+  "name": "Gateway Studio KH",
+  "bundle_id": "kh.gateway.menubar",
+  "bundle_name": "gateway-kh.app",
+  "type": "media",
+  "tagline": "One address for every model Story Studio KH uses",
+  "description": "The middle man: Story Studio KH talks to one address and one model list, and the Gateway sends each task to a Hub Studio KH Mac, cloud provider, or browser worker that can run it.",
+  "hold_url": "http://127.0.0.1:8787/admin/api/maintenance/drain",
+  "hold_since": "0.2.307",
+  "kind": "app-dmg"
+}

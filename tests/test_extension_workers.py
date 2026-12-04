@@ -805,6 +805,76 @@ class UnifiedWorkerTests(_Base):
         self.assertEqual(vid_job.state, "succeeded")
         ew.broker.forget(vid_job)
 
+    def test_claim_preserves_mixed_model_inventories_for_unified_worker(self):
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        telemetry = {
+            "state": {
+                "schema": 1,
+                "provider": "flow",
+                "accountId": "flow_signed_in",
+                "source": "unified.worker",
+                "observedAt": now_iso,
+                "connection": "connected",
+                "signIn": "signed_in",
+                "readiness": "ready",
+            },
+            "inventory": {
+                "source": "live",
+                "observedAt": now_iso,
+                "models": [
+                    {"id": "BELUGA", "label": "Nano Banana 2.1", "modality": "image",
+                     "aspectRatios": ["16:9", "9:16"], "maxReferenceImages": 4},
+                    {"id": "macaron_cookie_r2v_3s", "label": "Omni 1.2 Flash - 3s", "modality": "video",
+                     "mode": "image", "durationsSec": [3, 5], "aspectRatios": ["16:9"]},
+                ],
+            },
+        }
+        tel = self.client.post("/api/workers/telemetry", headers=self.auth(self.all_token),
+                               json={"workerId": "unified-a", "kind": "all",
+                                     "account": telemetry["state"], "telemetry": telemetry})
+        self.assertEqual(tel.status_code, 200, tel.text)
+
+        # A plain /api/workers/claim poll must not wipe video & image model_inventories.
+        poll = self.client.post("/api/workers/claim", headers=self.auth(self.all_token),
+                                json={"workerId": "unified-a", "kind": "all"})
+        self.assertEqual(poll.status_code, 204, poll.text)
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-image")], ["BELUGA"])
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-video")], ["macaron_cookie_r2v_3s"])
+        self.assertEqual(ew.broker.model_inventory_status("unified-a")["model_count"], 2)
+
+        # A claim carrying a valid audioInventory updates audio_inventory while keeping model_inventories.
+        audio_claim = self.client.post("/api/workers/claim", headers=self.auth(self.all_token), json={
+            "workerId": "unified-a",
+            "kind": "all",
+            "audioInventory": {
+                "schema": 1,
+                "providers": {
+                    "fish": {
+                        "source": "live",
+                        "complete": True,
+                        "fetchedAt": int(time.time() * 1000),
+                        "models": [{"id": "s2.1-pro"}],
+                        "voices": [{"id": "voice-1"}],
+                    }
+                },
+            },
+        })
+        self.assertEqual(audio_claim.status_code, 204, audio_claim.text)
+        self.assertIn("fish", ew.broker.inventory_status("unified-a"))
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-image")], ["BELUGA"])
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-video")], ["macaron_cookie_r2v_3s"])
+
+        # An invalid audioInventory clears stale audio_inventory at the door but leaves model_inventories intact.
+        bad_claim = self.client.post("/api/workers/claim", headers=self.auth(self.all_token), json={
+            "workerId": "unified-a",
+            "kind": "all",
+            "audioInventory": {"schema": 99},
+        })
+        self.assertEqual(bad_claim.status_code, 422, bad_claim.text)
+        self.assertEqual(ew.broker.inventory_status("unified-a"), {})
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-image")], ["BELUGA"])
+        self.assertEqual([m["id"] for m in ew.reported_models("story-studio-video")], ["macaron_cookie_r2v_3s"])
+
 
 if __name__ == "__main__":
     unittest.main()

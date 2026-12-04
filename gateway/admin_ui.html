@@ -1453,6 +1453,7 @@
         </span>
       </div>
     </div>
+    <div id="ew-readiness" style="margin-bottom:12px"></div>
     <div class="pane-status" id="ew-status">Reading browser workers…</div>
     <p class="hint" style="margin:0 0 12px;max-width:760px">
       Chrome extensions that make video in Flow for this Gateway. Each run spends Flow credits, so
@@ -5068,6 +5069,13 @@ function ewCard(w, index = 0) {
       : 'models: none reported yet — the catalogue uses the copied list until the extension reports')
     : '';
   const preflight = w.preflight ? `<span class="badge">${esc(w.preflight)}</span>` : '';
+  const dispatchOn = !!(w.control && w.control.dispatchEnabled === true);
+  const enableDispatchBtn = IN_APP && w.has_live_token && !dispatchOn
+    ? `<button class="sm" type="button" data-ew-dispatch="${esc(w.worker_id)}" onclick="ewSetDispatch(this.dataset.ewDispatch, true, this)">Enable dispatch</button>`
+    : '';
+  const dispatchMenuBtn = IN_APP && w.has_live_token
+    ? `<button type="button" class="sm" data-ew-dispatch-menu="${esc(w.worker_id)}" data-ew-dispatch-next="${dispatchOn ? '0' : '1'}" onclick="ewSetDispatch(this.dataset.ewDispatchMenu, this.dataset.ewDispatchNext === '1', this)">${dispatchOn ? 'Pause dispatch' : 'Enable dispatch'}</button>`
+    : '';
   // Actions sit with the facts they change, not at the bottom of a tall block.
   // The consequence is beside the button, before it is pressed: rotate re-mints, and a minted
   // token always has dispatch off. 1301-image-1 being armed makes that a silent queue otherwise.
@@ -5118,7 +5126,7 @@ function ewCard(w, index = 0) {
         <div class="hint" style="margin-top:2px">${esc(meaning)}</div>
       </div>
       <div class="row" style="gap:6px;flex:0 0 auto">
-        ${removeBtn}${newToken}
+        ${removeBtn}${newToken}${enableDispatchBtn}
         <button class="sm" type="button" title="Confirms this worker answers now" data-ew-test="${esc(w.worker_id)}" data-ew-test-index="${index}" onclick="ewTest(this)">Test</button>
         <button class="sm" type="button" aria-expanded="false" onclick="toggleEwDetail(${index}, this)">Details</button>
         <span class="overflow">
@@ -5126,6 +5134,7 @@ function ewCard(w, index = 0) {
             aria-haspopup="true" aria-expanded="false" onclick="toggleCardMenu(this, 'worker-${esc(w.worker_id)}')">⋯</button>
           <div class="more-menu" id="pmenu-worker-${esc(w.worker_id)}" hidden>
             ${scope}
+            ${dispatchMenuBtn}
             ${rotate || ''}
             ${unpair || ''}
             ${rotate ? '<span class="hint" style="margin:0;font-size:11px">Rotate turns dispatch off</span>' : ''}
@@ -5232,6 +5241,190 @@ async function ewRotate(workerId, kind, btn) {
   }
 }
 
+function ewShortProviderName(p) {
+  return String((p && (p.display_name || p.id)) || '')
+    .replace(/\s*\(browser extension\)\s*/i, '')
+    .replace(/^Story Studio\s+/i, '')
+    .trim() || String((p && p.id) || '');
+}
+
+function ewOpenPairFromChecklist() {
+  const pair = document.getElementById('ew-pair');
+  if (pair && (pair.style.display === 'none' || !pair.style.display)) toggleEwPair();
+  else document.getElementById('ew-worker-id')?.focus();
+}
+
+async function ewEnableProviders(ids, btn) {
+  const list = (Array.isArray(ids) ? ids : [ids]).map(s => String(s || '').trim()).filter(Boolean);
+  if (!list.length) return;
+  if (btn) btn.disabled = true;
+  try {
+    for (const id of list) {
+      await api(`/providers/${encodeURIComponent(id)}/enabled`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      });
+    }
+    ewSay(`Enabled ${list.length === 1 ? list[0] : `${list.length} extension providers`}.`);
+    await Promise.all([loadExtensionWorkers(), loadProviders(), loadStatus()]);
+  } catch (e) {
+    ewSay(`Could not enable provider: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function ewSetDispatch(workerId, enabled, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/extension-workers/${encodeURIComponent(workerId)}/dispatch`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !!enabled }),
+    });
+    ewSay(enabled
+      ? `Dispatch enabled for ${workerId}. It can now claim queued jobs.`
+      : `Dispatch paused for ${workerId}.`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not change dispatch for ${workerId}: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+function ewGateRow(tone, badgeText, label, detail, actionsHtml = '') {
+  const cls = tone ? `badge ${tone}` : 'badge';
+  return `<div class="row" style="justify-content:space-between;align-items:center;gap:var(--s8);padding:6px 0;border-top:1px solid var(--line)">
+    <div style="min-width:0;flex:1 1 280px">
+      <div class="row" style="gap:6px;align-items:center">
+        <span class="${cls}">${esc(badgeText)}</span>
+        <b style="font-size:12px">${esc(label)}</b>
+      </div>
+      <div class="hint" style="margin-top:2px">${esc(detail)}</div>
+    </div>
+    ${actionsHtml ? `<div class="row" style="gap:6px;flex:0 0 auto">${actionsHtml}</div>` : ''}
+  </div>`;
+}
+
+function renderEwReadiness(data, providersList) {
+  const box = document.getElementById('ew-readiness');
+  if (!box) return;
+  const switchOn = !!(data && data.enabled !== false);
+  const gates = [];
+  let passed = 0;
+
+  // 1. GATEWAY_EXTENSION_WORKERS switch
+  if (switchOn) {
+    passed += 1;
+    gates.push(ewGateRow('ok', 'On', '1. Browser workers switch (GATEWAY_EXTENSION_WORKERS)', 'Browser worker routes are active on this Gateway.'));
+  } else {
+    gates.push(ewGateRow('bad', 'Off', '1. Browser workers switch (GATEWAY_EXTENSION_WORKERS)',
+      'Turn it on in the Gateway app: Settings → Browser workers.',
+      '<button class="sm" type="button" onclick="loadExtensionWorkers()">Check again</button>'));
+  }
+
+  // 2. Extension providers enabled
+  if (!Array.isArray(providersList)) {
+    gates.push(ewGateRow('warn', 'Unknown', '2. Extension providers enabled',
+      'Could not read provider toggles.',
+      '<button class="sm" type="button" onclick="loadExtensionWorkers()">Retry</button>'));
+  } else {
+    const ext = providersList.filter(p => p && p.kind === 'chrome_extension');
+    const on = ext.filter(p => p.enabled);
+    const off = ext.filter(p => !p.enabled);
+    if (!ext.length) {
+      gates.push(ewGateRow('warn', 'None listed', '2. Extension providers enabled', 'No browser-extension providers were found.'));
+    } else if (!off.length) {
+      passed += 1;
+      gates.push(ewGateRow('ok', 'All on', '2. Extension providers enabled',
+        `${on.map(ewShortProviderName).join(', ')} enabled.`));
+    } else {
+      const buttons = off.map(p =>
+        `<button class="sm" type="button" data-ew-enable-provider="${esc(p.id)}" onclick="ewEnableProviders([this.dataset.ewEnableProvider], this)">Enable ${esc(ewShortProviderName(p))}</button>`
+      ).join('') + (off.length > 1
+        ? `<button class="sm primary" type="button" data-ew-enable-all="${esc(off.map(p => p.id).join(','))}" onclick="ewEnableProviders(this.dataset.ewEnableAll.split(','), this)">Enable all</button>`
+        : '');
+      gates.push(ewGateRow(on.length ? 'warn' : 'bad',
+        on.length ? `${on.length} of ${ext.length} on` : 'All off',
+        '2. Extension providers enabled',
+        `${off.map(ewShortProviderName).join(', ')} off — Story Studio cannot pick models from a disabled provider.`,
+        buttons));
+    }
+  }
+
+  // 3. Paired worker online & dispatch_enabled
+  if (!switchOn) {
+    gates.push(ewGateRow('', 'Waiting', '3. Paired worker online & dispatch enabled', 'Turn on browser workers first.'));
+  } else {
+    const workers = Array.isArray(data.workers) ? data.workers : [];
+    const paired = workers.filter(w => w && w.has_live_token);
+    const ready = paired.filter(w => w.online && w.control && w.control.dispatchEnabled === true);
+    const paused = paired.filter(w => !w.control || w.control.dispatchEnabled !== true);
+    if (ready.length) {
+      passed += 1;
+      gates.push(ewGateRow('ok', 'Ready', '3. Paired worker online & dispatch enabled',
+        `${ready.map(w => w.worker_id).join(', ')} online with dispatch enabled.`));
+    } else if (!paired.length) {
+      gates.push(ewGateRow('bad', 'Not paired', '3. Paired worker online & dispatch enabled',
+        'No paired browser worker yet.',
+        IN_APP ? '<button class="sm primary" type="button" onclick="ewOpenPairFromChecklist()">Pair a worker</button>' : ''));
+    } else if (paused.length) {
+      const anyOnline = paired.some(w => w.online);
+      const buttons = IN_APP ? paused.map(w =>
+        `<button class="sm primary" type="button" data-ew-dispatch="${esc(w.worker_id)}" onclick="ewSetDispatch(this.dataset.ewDispatch, true, this)">Enable dispatch (${esc(w.worker_id)})</button>`
+      ).join('') : '';
+      gates.push(ewGateRow('warn', anyOnline ? 'Dispatch paused' : 'Offline · dispatch paused',
+        '3. Paired worker online & dispatch enabled',
+        `${paused.map(w => w.worker_id).join(', ')} ${anyOnline ? 'is online, but dispatch is off.' : 'is offline and dispatch is off.'}`,
+        buttons));
+    } else {
+      const neverSeen = paired.every(w => w.last_seen_at == null);
+      gates.push(ewGateRow('warn', neverSeen ? 'Needs token' : 'Offline',
+        '3. Paired worker online & dispatch enabled',
+        neverSeen
+          ? 'Dispatch is on, but the extension has not contacted this Gateway yet.'
+          : 'Dispatch is on, but the paired worker has not checked in recently — check Chrome and the extension.'));
+    }
+  }
+
+  // 4. Observed Flow / audio account enabled
+  if (!switchOn) {
+    gates.push(ewGateRow('', 'Waiting', '4. Observed Flow / audio account enabled', 'Turn on browser workers first.'));
+  } else {
+    const seenAcct = new Set();
+    const acctRows = (data.accounts || []).filter(a => {
+      const key = `${a.provider}\u0000${a.account_id}`;
+      return seenAcct.has(key) ? false : (seenAcct.add(key), true);
+    });
+    const enabledAcc = acctRows.filter(a => a.gateway_enabled === true);
+    const disabledAcc = acctRows.filter(a => a.gateway_enabled !== true);
+    if (!acctRows.length) {
+      gates.push(ewGateRow('warn', 'Not observed', '4. Observed Flow / audio account enabled',
+        'No account observed yet — open Flow or an audio provider in Chrome with the extension connected.'));
+    } else if (!enabledAcc.length) {
+      const buttons = IN_APP ? disabledAcc.map(a =>
+        `<button class="sm primary" type="button" data-ew-provider="${esc(a.provider)}" data-ew-account="${esc(a.account_id)}" onclick="ewAccountToggle(this.dataset.ewProvider, this.dataset.ewAccount, false, this)">Enable spending (${esc(a.provider)} · ${esc(a.account_id)})</button>`
+      ).join('') : '';
+      gates.push(ewGateRow('bad', 'Spending off', '4. Observed Flow / audio account enabled',
+        'New observed accounts start OFF until you explicitly enable spending.',
+        buttons));
+    } else {
+      passed += 1;
+      const anyFresh = enabledAcc.some(a => a.fresh === true);
+      gates.push(ewGateRow(anyFresh ? 'ok' : 'warn', anyFresh ? 'Enabled' : 'Enabled (stale)',
+        '4. Observed Flow / audio account enabled',
+        `${enabledAcc.map(a => `${a.provider} · ${a.account_id}`).join(', ')}${anyFresh ? '' : ' — waiting for a fresh check-in'}.`));
+    }
+  }
+
+  const allReady = passed === 4;
+  box.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:0">
+    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+      <b>Browser worker readiness</b>
+      <span class="badge ${allReady ? 'ok' : 'warn'}">${allReady ? 'All 4 ready' : `${passed} of 4 ready`}</span>
+    </div>
+    ${gates.join('')}
+  </div>`;
+}
+
 async function loadExtensionWorkers() {
   const root = document.getElementById('ew-workers');
   const accounts = document.getElementById('ew-accounts');
@@ -5242,7 +5435,15 @@ async function loadExtensionWorkers() {
   const base = document.getElementById('ew-base');
   if (base && typeof location !== 'undefined' && location.origin) base.textContent = location.origin;
   try {
-    const data = await api('/extension-workers');
+    const [data, provData] = await Promise.all([
+      api('/extension-workers'),
+      api('/providers?scope=cloud').catch(() => null),
+    ]);
+    if (provData && Array.isArray(provData.providers)) state.providers = provData.providers;
+    const providersList = provData && Array.isArray(provData.providers)
+      ? provData.providers
+      : (Array.isArray(state.providers) && state.providers.length ? state.providers : null);
+    renderEwReadiness(data, providersList);
     if (data.enabled === false) {
       // Off is a state the console explains, not a missing route: no failed request, no console
       // error, and the same sentence the 404 path used to show.
@@ -5258,6 +5459,8 @@ async function loadExtensionWorkers() {
     }
     const pairToggle = document.getElementById('ew-pair-toggle');
     const moreBtn = document.getElementById('ew-more-btn');
+    const accountsHead = document.getElementById('ew-accounts-head');
+    if (accountsHead) accountsHead.hidden = false;
     if (pair) pair.style.display = 'none';
     if (manager) manager.style.display = 'none';
     if (pairToggle) pairToggle.style.display = IN_APP ? '' : 'none';
@@ -5284,6 +5487,13 @@ async function loadExtensionWorkers() {
         : '<div class="empty">No shared account has been observed yet. New accounts start OFF.</div>';
     }
   } catch (e) {
+    if (e.status === 404) {
+      renderEwReadiness({ enabled: false, workers: [], accounts: [] },
+        Array.isArray(state.providers) && state.providers.length ? state.providers : null);
+    } else {
+      const readiness = document.getElementById('ew-readiness');
+      if (readiness) readiness.innerHTML = '';
+    }
     if (pair) pair.style.display = 'none';
     if (manager) manager.style.display = 'none';
     if (accounts) accounts.innerHTML = '';

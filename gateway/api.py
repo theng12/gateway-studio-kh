@@ -559,7 +559,10 @@ class BoundedUploadBody:
             if worker is not None and worker["kind"] in ("audio", "all"):
                 # Clear discovery before the outer reader can reject; use the advertised bound,
                 # retaining the existing stalled-stream protection for authenticated JSON bodies.
-                extension_workers.broker.clear_inventory(worker["worker_id"], worker["_token_id"])
+                if worker["kind"] == "all":
+                    extension_workers.broker.clear_audio_inventory(worker["worker_id"], worker["_token_id"])
+                else:
+                    extension_workers.broker.clear_inventory(worker["worker_id"], worker["_token_id"])
                 limit = extension_workers.audio_inventory_max_bytes()
                 host = ((scope.get("client") or ("?", 0))[0]) or "?"
                 await self._bounded_stream(scope, receive, send, limit,

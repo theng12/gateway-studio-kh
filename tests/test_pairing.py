@@ -140,6 +140,61 @@ class PairingTests(unittest.TestCase):
             self.assertFalse(pairing.endpoint_path().exists())
             self.assertFalse(pairing.status()["token_live"])
 
+    def test_autopair_defaults_dispatch_enabled_to_true_and_honors_explicit_false(self):
+        pairing.sync_on_startup()
+        answer = self.pair()
+        self.assertEqual(answer.status_code, 200, answer.text)
+        body = answer.json()
+        self.assertIs(body["dispatch_enabled"], True)
+        self.assertIs(ew.worker_for(body["token"])["dispatch_enabled"], True)
+        health = self.friend.get("/api/workers/health", headers={"Authorization": f"Bearer {body['token']}"})
+        self.assertEqual(health.status_code, 200)
+        self.assertIs(health.json()["control"]["dispatchEnabled"], True)
+
+        paused = self.pair(body={"kind": "video", "worker_id": "chrome-paused", "dispatch_enabled": False})
+        self.assertEqual(paused.status_code, 200, paused.text)
+        paused_body = paused.json()
+        self.assertIs(paused_body["dispatch_enabled"], False)
+        self.assertIs(ew.worker_for(paused_body["token"])["dispatch_enabled"], False)
+        paused_health = self.friend.get("/api/workers/health",
+                                        headers={"Authorization": f"Bearer {paused_body['token']}"})
+        self.assertEqual(paused_health.status_code, 200)
+        self.assertIs(paused_health.json()["control"]["dispatchEnabled"], False)
+
+        bad = self.pair(body={"kind": "video", "worker_id": "chrome-bad", "dispatch_enabled": "yes"})
+        self.assertEqual(bad.status_code, 422, bad.text)
+
+    def test_mint_defaults_dispatch_enabled_to_false_and_dispatch_route_toggles_it(self):
+        token = ew.mint("chrome-manual", "video")
+        self.assertIs(ew.worker_for(token)["dispatch_enabled"], False)
+
+        on = self.local.put("/admin/api/extension-workers/chrome-manual/dispatch", json={"enabled": True})
+        self.assertEqual(on.status_code, 200, on.text)
+        self.assertIs(on.json()["dispatch_enabled"], True)
+        self.assertIs(ew.worker_for(token)["dispatch_enabled"], True)
+
+        off = self.local.put("/admin/api/extension-workers/chrome-manual/dispatch", json={"enabled": False})
+        self.assertEqual(off.status_code, 200, off.text)
+        self.assertIs(off.json()["dispatch_enabled"], False)
+        self.assertIs(ew.worker_for(token)["dispatch_enabled"], False)
+
+        self.assertEqual(
+            self.local.put("/admin/api/extension-workers/chrome-manual/dispatch", json={"enabled": "yes"}).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.local.put("/admin/api/extension-workers/ghost/dispatch", json={"enabled": True}).status_code,
+            404,
+        )
+        remote = self.friend.put("/admin/api/extension-workers/chrome-manual/dispatch", json={"enabled": True})
+        self.assertIn(remote.status_code, (401, 403))
+
+    def test_admin_ui_includes_browser_worker_readiness_checklist(self):
+        page = self.local.get("/admin/")
+        self.assertEqual(page.status_code, 200)
+        for needle in ("ew-readiness", "renderEwReadiness", "ewSetDispatch", "ewEnableProviders"):
+            self.assertIn(needle, page.text)
+
 
 if __name__ == "__main__":
     unittest.main()
