@@ -26,8 +26,8 @@ final class AlertsSettings: NSObject {
         recentStack.isHidden = true
         return [
             PageKit.help(
-                "What the Gateway has noticed and told your phone about: a Mac behind the published "
-                + "Studio Hub, a site with no Mac free for a model, a Story update that stopped, a "
+                "What Gateway Studio KH has noticed and told your phone about: a Mac behind the published "
+                + "Hub Studio KH, a site with no Mac free for a model, a Story Studio KH update that stopped, a "
                 + "lane with work waiting and nothing running, and the Gateway itself going quiet. "
                 + "This list works whether or not Telegram is set up — that is only where the "
                 + "messages are sent."

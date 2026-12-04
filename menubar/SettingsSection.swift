@@ -108,7 +108,7 @@ final class SettingsSection: NSObject, AppSection {
             PageKit.formRow("Data folder", dataLabel),
             PageKit.formRow("Port", [
                 portField,
-                PageKit.help("Changing this restarts the gateway. Story Studio must match."),
+                PageKit.help("Changing this restarts the gateway. Story Studio KH must match."),
             ]),
         ], in: root)
 
@@ -136,7 +136,7 @@ final class SettingsSection: NSObject, AppSection {
         rotationLabel = PageKit.label("", .secondary, colour: .secondaryLabelColor, wrapping: true)
         section("Gateway API Key", [
             PageKit.help(
-                "The password Story Studio uses to reach this Gateway. Keep it private; Rotate if it leaks, then paste the new one into each Story Mac."
+                "The password Story Studio KH uses to reach this Gateway. Keep it private; Rotate if it leaks, then paste the new one into each Story Studio KH Mac."
             ),
             PageKit.formRow("Key", [keyField, keyButtons] as [NSView]),
             rotationLabel,
@@ -157,10 +157,10 @@ final class SettingsSection: NSObject, AppSection {
         let baseButtons = PageKit.row([
             PageKit.button("Copy", target: self, action: #selector(copyBaseURL)),
         ])
-        section("Story Studio", [
+        section("Story Studio KH", [
             PageKit.formRow("Base URL", [storyBaseField, baseButtons] as [NSView]),
             PageKit.help(
-                "Paste this address and the Gateway API Key into Story Studio → Settings → This Mac."
+                "Paste this address and the Gateway API Key into Story Studio KH → Settings → This Mac."
             ),
         ], in: root)
 
@@ -187,7 +187,7 @@ final class SettingsSection: NSObject, AppSection {
         retentionUsageLabel = PageKit.label("", .secondary, colour: .secondaryLabelColor, wrapping: true)
         section("Received artifacts", [
             PageKit.help(
-                "Images, audio and subtitles pass through this Mac on their way to Story Studio, "
+                "Images, audio and subtitles pass through this Mac on their way to Story Studio KH, "
                 + "which keeps its own copy. They are moved to the Trash Folder when either limit is "
                 + "reached — whichever comes first, oldest first. The Trash Folder itself moves the "
                 + "oldest files to macOS Trash at its own limits (default 7 days or 20 GB). "
@@ -237,16 +237,16 @@ final class SettingsSection: NSObject, AppSection {
         // This was a hand edit in `.env` with nothing in the app pointing at it (owner lost an hour,
         // 2026-12-03). Off by default; the gateway reads the line live, so this takes effect at once.
         workersCheck = NSButton(
-            checkboxWithTitle: "Allow browser workers (Chrome extension)",
+            checkboxWithTitle: "Allow browser workers (Relay Studio KH)",
             target: self, action: #selector(toggleExtensionWorkers)
         )
-        workersCheck.setAccessibilityLabel("Allow browser workers (Chrome extension)")
+        workersCheck.setAccessibilityLabel("Allow browser workers (Relay Studio KH)")
         workersStatus = PageKit.label("Reading…", .secondary, colour: .secondaryLabelColor, wrapping: true)
         section("Browser workers", [
             PageKit.formRow("Workers", [workersCheck]),
             PageKit.help(
-                "Off: the Workers page lists nothing and the extension cannot claim jobs. "
-                + "On: a paired Chrome extension can claim a video job, and each run spends Flow credits. "
+                "Off: the Workers page lists nothing and Relay Studio KH cannot claim jobs. "
+                + "On: a paired Relay Studio KH extension can claim image, video, and audio jobs, and paid runs spend provider credits. "
                 + "The switch is the GATEWAY_EXTENSION_WORKERS line in .env; changing it here takes effect at once, no restart."
             ),
             workersStatus,
@@ -276,7 +276,7 @@ final class SettingsSection: NSObject, AppSection {
             PageKit.help(
                 "Off: quitting stops the gateway and frees the port, so reopening always "
                 + "runs the build you just installed. On: the gateway keeps serving Story "
-                + "Studio while this app is closed — but a rebuild will not take effect "
+                + "Studio KH while this app is closed — but a rebuild will not take effect "
                 + "until you press Restart Gateway."
             ),
         ], in: root)
@@ -520,7 +520,7 @@ final class SettingsSection: NSObject, AppSection {
         let trash = ByteCountFormatter.string(fromByteCount: trashBytes, countStyle: .file)
         let cap = ByteCountFormatter.string(fromByteCount: trashCap, countStyle: .file)
         retentionUsageLabel?.stringValue =
-            "\(files) file\(files == 1 ? "" : "s"), \(formatted) — Story Studio keeps its own copy\n"
+            "\(files) file\(files == 1 ? "" : "s"), \(formatted) — Story Studio KH keeps its own copy\n"
             + "Trash Folder: \(trash), moved to macOS Trash after \(String(format: "%g", trashDays)) days or beyond \(cap)"
         if let warning = usage["warning"] as? String, !warning.isEmpty {
             retentionUsageLabel?.stringValue += "\n" + warning
@@ -625,7 +625,7 @@ final class SettingsSection: NSObject, AppSection {
     @objc private func copyBaseURL() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(storyBaseField.stringValue, forType: .string)
-        statusLabel.stringValue = "Story Studio Base URL copied to the clipboard."
+        statusLabel.stringValue = "Story Studio KH Base URL copied to the clipboard."
     }
 
     /// **Rotate, not regenerate** (owner 2026-11-25): the new value works now and the old one keeps
@@ -646,7 +646,7 @@ final class SettingsSection: NSObject, AppSection {
             "Rotate the Gateway API Key?",
             "The new key works now. The current one keeps working until "
                 + "\(Self.when(until)) — about a day — so Macs that are asleep pick the new one up; "
-                + "after that it stops. Paste the new key into Story Studio → Settings.",
+                + "after that it stops. Paste the new key into Story Studio KH → Settings.",
             ok: "Rotate"
         ) else { return }
         let old = EnvFile.apiKey()

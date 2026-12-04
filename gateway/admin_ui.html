@@ -866,7 +866,7 @@
     <div class="heading">
       <h1>Settings</h1>
       <p>What this Gateway is running. Appearance, startup, keys and backups are changed in the
-         Gateway app on this Mac.</p>
+         Gateway Studio KH app on this Mac.</p>
     </div>
     <div class="pane-status" id="settings-status">Reading this gateway…</div>
     <div class="card">
@@ -900,7 +900,7 @@
   <section id="view-missing" style="display:none">
     <div class="heading">
       <h1 id="missing-title">Page</h1>
-      <p id="missing-note">This page is in the Gateway app.</p>
+      <p id="missing-note">This page is in the Gateway Studio KH app.</p>
     </div>
   </section>
   <!-- FLEET — the same page the native app shows: one tab strip, then one pane. -->
@@ -992,8 +992,8 @@
              opened, so a Mac nobody asked about costs nothing. -->
         <details class="card" id="fleet-render-card">
           <summary>Remote final rendering</summary>
-          <p class="hint">Choose which Macs may render final videos for Story Studio. The switch is kept here and
-            relayed to that Mac's Studio Hub; a Mac renders only when it is switched on here <b>and</b> its own Hub
+          <p class="hint">Choose which Macs may render final videos for Story Studio KH. The switch is kept here and
+            relayed to that Mac's Hub Studio KH; a Mac renders only when it is switched on here <b>and</b> its own Hub
             has confirmed it accepts unqualified work.</p>
           <div class="row"><button type="button" onclick="loadFleetRender()">Read the Macs</button></div>
           <div id="fleet-render-note" role="status" aria-live="polite"></div>
@@ -1013,7 +1013,7 @@
       <div class="tablewrap" id="fleet-locations-wrap"></div>
       <dialog id="fleet-add-location" aria-labelledby="fleet-add-location-title">
         <h2 id="fleet-add-location-title">Add a location</h2>
-        <p class="hint">A controller on your network running Studio Hub. The token is that Mac's fleet token.</p>
+        <p class="hint">A controller on your network running Hub Studio KH. The token is that Mac's fleet token.</p>
         <label>Name <input id="fleet-add-label" autocomplete="off"></label>
         <label>Address <input id="fleet-add-url" type="url" required placeholder="http://10.0.0.5:47873"></label>
         <label>Fleet token <span class="secret"><input id="fleet-add-token" type="password" autocomplete="new-password"><button type="button" class="eye" title="Show" aria-label="Show" onclick="toggleSecret(this)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
@@ -1038,7 +1038,7 @@
     <div class="fleet-pane" id="fleet-pane-trash" hidden>
       <div class="stat" id="fleet-trash-status"></div>
       <p class="muted" id="fleet-trash-note">
-        <strong>Emptying is permanent.</strong> It deletes what that Mac's Studio Hub Trash Folder holds
+        <strong>Emptying is permanent.</strong> It deletes what that Mac's Hub Studio KH Trash Folder holds
         and everything in its macOS Trash. Nothing is kept, and neither can be undone.</p>
       <div class="row" id="fleet-trash-actions">
         <button type="button" class="danger" id="fleet-trash-empty-all"
@@ -1141,7 +1141,7 @@
     <div id="analytics-image-jobs"><div class="empty">Reading image jobs…</div></div>
   </section>
   <section id="view-voices" style="display:none">
-    <div class="heading"><h1>Voices</h1><p>Organize voices with tags. Tags are shared with Story and accompany a voice when you share it.</p></div>
+    <div class="heading"><h1>Voices</h1><p>Organize voices with tags. Tags are shared with Story Studio KH and accompany a voice when you share it.</p></div>
     <div class="filters">
       <div class="grow"><input id="voice-search" type="search" placeholder="Search voices" aria-label="Search voices" oninput="renderVoiceTags()"></div>
       <select id="voice-tag-filter" aria-label="Filter by tag" onchange="renderVoiceTags()"><option value="">All tags</option></select>
@@ -1156,7 +1156,7 @@
       <h1>Models</h1>
       <p><b>Your models</b> first: what you can run, by what it does. <b>Discover</b> holds the full
          catalogue — every model this gateway has found, with search, filters and bulk actions.
-         Only ticked models are offered to Story Studio. A model is one row wherever it runs: a Mac
+         Only ticked models are offered to Story Studio KH. A model is one row wherever it runs: a Mac
          is a <b>location inside Hub Studio KH (local)</b>, never a separate model.</p>
       <div class="stat" id="stats" style="margin-top:8px">loading…</div>
     </div>
@@ -1276,7 +1276,7 @@
       </div>
     </div>
     <div class="hint" style="margin-top:12px">
-      Only ticked models are offered to Story Studio. Everything else is discovered but hidden.
+      Only ticked models are offered to Story Studio KH. Everything else is discovered but hidden.
       Ticking a model switches it on for every machine that has it; <b>Show locations</b> in the
       row's <b>…</b> menu lets you switch a model off on one Mac without touching the others.
     </div>
@@ -1287,7 +1287,7 @@
   <section id="view-providers" style="display:none">
     <div class="heading">
       <h1>Providers</h1>
-      <p>Where work can run: cloud APIs and your own Studio Hub locations, each with its key and
+      <p>Where work can run: cloud APIs and your own Hub Studio KH locations, each with its key and
          the models it offers.</p>
     </div>
 
@@ -1459,12 +1459,12 @@
     <div id="ew-readiness" style="margin-bottom:12px"></div>
     <div class="pane-status" id="ew-status">Reading browser workers…</div>
     <p class="hint" style="margin:0 0 12px;max-width:760px">
-      Chrome extensions that run image, video, and audio jobs for this Gateway (Flow, Fish Audio, and ElevenLabs). Each
+      Relay Studio KH browser extensions that run image, video, and audio jobs for Gateway Studio KH (Flow, Fish Audio, and ElevenLabs). Each
       paid run spends provider credits, so a job a worker took and then went quiet on is <b>held, never sent again</b>.
     </p>
     <p class="hint" style="margin:-8px 0 12px;max-width:760px">
-      Pair creates a worker token saved in this Mac’s private worker-token file — copy it into the Chrome extension’s
-      Gateway settings (Options → Gateway Studio) along with <b id="ew-base">this Gateway</b>.
+      Pair creates a worker token saved in this Mac’s private worker-token file — copy it into Relay Studio KH’s
+      Gateway settings (Options → Gateway Studio KH) along with <b id="ew-base">this Gateway</b>.
       The worker's id is the name you typed above; the extension fills it in by itself on its first
       connect, so there is nothing else to copy. A worker that is working reads <b>online</b> with the
       time it last checked in; while it runs an image, video, or audio job, Details shows the job it is on.
@@ -1493,7 +1493,7 @@
       working and the extension must be updated.
     </p>
     <div id="ew-token" class="row" style="display:none;gap:var(--s8);margin-bottom:12px">
-      <label for="ew-token-value" id="ew-token-label">Paste this into the extension’s Gateway settings (worker tokens stay in Details; manager tokens are shown once)</label>
+      <label for="ew-token-value" id="ew-token-label">Paste this into Relay Studio KH’s Gateway settings (worker tokens stay in Details; manager tokens are shown once)</label>
       <input id="ew-token-value" type="password" readonly autocomplete="off" spellcheck="false">
       <button class="sm" type="button" id="ew-token-eye" onclick="ewTokenReveal(this)" aria-label="Show the token">Show</button>
       <button class="sm" type="button" onclick="ewTokenCopy(this)">Copy</button>
@@ -1509,8 +1509,8 @@
   <section id="view-create" style="display:none">
     <div class="heading">
       <h1>Create</h1>
-      <p>Make an asset here and then use it anywhere — no Story Studio project needed.
-        These are the same cloud models Story Studio picks from, so what you make is
+      <p>Make an asset here and then use it anywhere — no Story Studio KH project needed.
+        These are the same cloud models Story Studio KH picks from, so what you make is
         what it would have made. <b>Anything you keep is yours; anything you leave
         is pruned after 3 days</b>, because this gateway is a receiver and normally
         the project holds the copy that matters.</p>
@@ -1529,8 +1529,8 @@
   <!-- PRIVATE CONTENT PACKS: setup, adding, and shelving. -->
   <section id="view-packs" style="display:none">
     <div class="heading"><h1>Content Packs</h1>
-      <p id="packs-intro">Packs you add are available to Story Studio. Set up the private shelf once if it is not there yet;
-      nothing is installed until you choose to download it in Story Studio.</p></div>
+      <p id="packs-intro">Packs you add are available to Story Studio KH. Set up the private shelf once if it is not there yet;
+      nothing is installed until you choose to download it in Story Studio KH.</p></div>
 
     <div class="pack-panel" id="packs-panel-setup" hidden>
     <section class="card shelf-section" id="shelf-setup-section" aria-labelledby="shelf-setup-heading">
@@ -1554,7 +1554,7 @@
         <div class="shelf-meta"><h2 id="footage-heading">Footage library</h2>
           <span id="footage-quota" class="badge">Reading…</span></div>
         <p>Stock footage and clips your Macs generate, kept once by content (sha256) so a clip is
-          never fetched or rendered twice. Story Studio reads this library and downloads on pick;
+          never fetched or rendered twice. Story Studio KH reads this library and downloads on pick;
           it cannot change it.</p>
         <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
           <span class="hint" id="footage-root">Folder: reading…</span>
@@ -1587,7 +1587,7 @@
     <section class="card shelf-section" aria-labelledby="received-heading">
       <div class="body">
         <h2 id="received-heading">Add a pack someone sent you</h2>
-        <p>Choose a <code>.sspack</code> file and it is added to this shelf and available to Story Studio.
+        <p>Choose a <code>.sspack</code> file and it is added to this shelf and available to Story Studio KH.
         The file carries its own name, description, kind and identity, so nothing else is asked for, and it is
         published under this gateway's own signing identity — the sender's is not needed and not shared.</p>
         <label for="received-pack-files">Pack file (.sspack, up to 50 MiB each)</label>
@@ -1601,7 +1601,7 @@
     <section class="card shelf-section" aria-labelledby="shelf-heading">
       <div class="body">
         <h2 id="shelf-heading">Shelved</h2>
-        <p>Private releases that Story Studio may discover through the configured Gateway. Discovery does not install anything; Story Studio’s existing Download/Install action remains explicit.</p>
+        <p>Private releases that Story Studio KH may discover through the configured Gateway. Discovery does not install anything; Story Studio KH’s existing Download/Install action remains explicit.</p>
         <p id="shelf-supported" class="hint">Supported types: checking…</p>
         <div id="shelf-releases" style="margin-top:12px"></div>
       </div>
@@ -1611,8 +1611,8 @@
     <dialog id="shelf-retire-dialog" aria-labelledby="shelf-retire-heading">
       <h2 id="shelf-retire-heading">Retire this pack?</h2>
       <p id="shelf-retire-text"></p>
-      <label class="check"><input id="shelf-retire-remove" type="checkbox"> Also remove from every Story app</label>
-      <p class="hint">Each Story Mac drops this pack the next time it checks in, and reports what it did. A Mac using the pack in a channel may keep it. Leaving this unticked retires the pack and leaves every Mac's copy untouched.</p>
+      <label class="check"><input id="shelf-retire-remove" type="checkbox"> Also remove from every Story Studio KH app</label>
+      <p class="hint">Each Story Studio KH Mac drops this pack the next time it checks in, and reports what it did. A Mac using the pack in a channel may keep it. Leaving this unticked retires the pack and leaves every Mac's copy untouched.</p>
       <div class="row" style="margin-top:12px">
         <button id="shelf-retire-confirm" class="primary" onclick="confirmShelfRetire()">Retire</button>
         <button id="shelf-retire-cancel" onclick="cancelShelfRetire()">Cancel</button>
@@ -1624,7 +1624,7 @@
       <h2 id="shelf-remove-heading">Remove this version?</h2>
       <p id="shelf-remove-text"></p>
       <label class="check shelf-remove-force" id="shelf-remove-force-row" hidden><input id="shelf-remove-force" type="checkbox"> Remove it anyway — no newer live version would remain</label>
-      <p class="hint">Its file moves to the Gateway trash and the Gateway keeps a record of where it went. Nothing is deleted, and Story apps keep the copy they have.</p>
+      <p class="hint">Its file moves to the Gateway trash and the Gateway keeps a record of where it went. Nothing is deleted, and Story Studio KH apps keep the copy they have.</p>
       <div class="row" style="margin-top:12px">
         <button id="shelf-remove-confirm" class="primary" onclick="confirmShelfRemove()">Remove</button>
         <button id="shelf-remove-cancel" onclick="cancelShelfRemove()">Cancel</button>
@@ -2273,7 +2273,7 @@ async function loadSettingsPage() {
         ['Running for', uptime],
       ]],
       ['Work', [
-        ['Studio Hub', hubText],
+        ['Hub Studio KH', hubText],
         ['Providers', `${providers.enabled ?? 0} of ${providers.total ?? 0} on`],
         ['Models', `${models.publishable_models ?? 0} offered${models.withheld_models ? ` · ${models.withheld_models} withheld` : ''}`],
       ]],
@@ -2284,7 +2284,7 @@ async function loadSettingsPage() {
           `<div class="settings-row"><b>${esc(k)}</b><span>${esc(v)}</span></div>`).join('')}
       </section>`).join('');
     if (status) {
-      status.innerHTML = `<span class="dot ${hub.running ? '' : 'warn'}"></span>Gateway ${esc(s.version || 'version not read')} on ${esc(s.computer_name || 'this Mac')} · ${hub.running ? 'Studio Hub running' : 'Studio Hub not running'}`;
+      status.innerHTML = `<span class="dot ${hub.running ? '' : 'warn'}"></span>Gateway Studio KH ${esc(s.version || 'version not read')} on ${esc(s.computer_name || 'this Mac')} · ${hub.running ? 'Hub Studio KH running' : 'Hub Studio KH not running'}`;
     }
   } catch (e) {
     facts.innerHTML = '';
@@ -2357,7 +2357,7 @@ function applyPacksMode() {
   }
   const intro = document.getElementById('packs-intro');
   if (intro) {
-    intro.textContent = 'Packs you have added are available to Story Studio. Nothing here is installed until you choose to download it in Story Studio.';
+    intro.textContent = 'Packs you have added are available to Story Studio KH. Nothing here is installed until you choose to download it in Story Studio KH.';
   }
 }
 
@@ -2401,8 +2401,8 @@ function shelfRowActions(row) {
   if (!row.release_id) return '';
   if (row.retired) {
     const ask = row.remove_from_installs
-      ? `<button class="sm" data-pack-action="keep-in-installs" data-release-id="${id}" onclick="setPackRemoveFromInstalls('${id}', false)">Keep on Story apps</button> `
-      : `<button class="sm" data-pack-action="remove-from-installs" data-release-id="${id}" onclick="setPackRemoveFromInstalls('${id}', true)">Also remove from Story apps</button> `;
+      ? `<button class="sm" data-pack-action="keep-in-installs" data-release-id="${id}" onclick="setPackRemoveFromInstalls('${id}', false)">Keep on Story Studio KH apps</button> `
+      : `<button class="sm" data-pack-action="remove-from-installs" data-release-id="${id}" onclick="setPackRemoveFromInstalls('${id}', true)">Also remove from Story Studio KH apps</button> `;
     return ask +
            `<button class="sm" data-pack-action="unretire" data-release-id="${id}" onclick="unretirePack('${id}')">Un-retire</button> ` +
            `<button class="sm" data-pack-action="remove" data-release-id="${id}" onclick="removePack('${id}')">Remove…</button>`;
@@ -2487,7 +2487,7 @@ async function retirePack(releaseId) {
   if (!await uiConfirm(`Retire ${name}? Macs that already installed it keep working.`)) return;
   await shelfPackAction('/content-shelf/retire',
     {release_id: releaseId, confirm_latest: !!row.current, remove_from_installs: false},
-    `${name} is retired. Nothing was deleted. Story apps keep the copy they have.`);
+    `${name} is retired. Nothing was deleted. Story Studio KH apps keep the copy they have.`);
 }
 
 function cancelShelfRetire() {
@@ -2503,8 +2503,8 @@ async function confirmShelfRetire() {
   await shelfPackAction('/content-shelf/retire',
     {release_id: pending.releaseId, confirm_latest: pending.newest, remove_from_installs: alsoRemove},
     alsoRemove
-      ? `${pending.name} is retired and every Story app is told to remove it. Nothing was deleted on this Gateway.`
-      : `${pending.name} is retired. Nothing was deleted. Story apps keep the copy they have.`);
+      ? `${pending.name} is retired and every Story Studio KH app is told to remove it. Nothing was deleted on this Gateway.`
+      : `${pending.name} is retired. Nothing was deleted. Story Studio KH apps keep the copy they have.`);
 }
 async function unretirePack(releaseId) {
   const row = shelfRelease(releaseId);
@@ -2517,15 +2517,15 @@ async function setPackRemoveFromInstalls(releaseId, enabled) {
   if (!row || !row.retired) return;
   const name = `${row.title || row.pack_id} v${row.version}`;
   const text = enabled
-    ? `Remove ${name} from every Story app?\n\nEach Story Mac drops this pack the next time it checks in, and reports what it did. A Mac using the pack in a channel may keep it. Nothing is deleted on this Gateway.`
-    : `Keep ${name} on every Story app?\n\nThe removal request is withdrawn and each Mac is told to keep the pack. A copy already removed does not come back.`;
+    ? `Remove ${name} from every Story Studio KH app?\n\nEach Story Studio KH Mac drops this pack the next time it checks in, and reports what it did. A Mac using the pack in a channel may keep it. Nothing is deleted on this Gateway.`
+    : `Keep ${name} on every Story Studio KH app?\n\nThe removal request is withdrawn and each Mac is told to keep the pack. A copy already removed does not come back.`;
   if (!await uiConfirm(text)) return;
   await shelfPackAction('/content-shelf/remove-from-installs', {release_id: releaseId, enabled},
     enabled
-      ? `${name} is marked for removal from every Story app. Each Mac reports what it did.`
-      : `The removal request for ${name} is withdrawn. Story apps keep it.`);
+      ? `${name} is marked for removal from every Story Studio KH app. Each Mac reports what it did.`
+      : `The removal request for ${name} is withdrawn. Story Studio KH apps keep it.`);
 }
-// What each Story Mac last said it did with a removal ask. "Not reported yet" is said in those
+// What each Story Studio KH Mac last said it did with a removal ask. "Not reported yet" is said in those
 // words — one Mac's silence is never drawn as a removal.
 function shelfRemovalReport(row) {
   if (!row || !row.remove_from_installs) return '';
@@ -2533,12 +2533,12 @@ function shelfRemovalReport(row) {
     ? ` ${esc(new Date(row.remove_from_installs_at * 1000).toLocaleString())}` : '';
   const report = row.remove_report;
   if (!report || !report.total_instances) {
-    return `<div class="muted">Removal requested${asked} · no Story Mac has checked in yet.</div>`;
+    return `<div class="muted">Removal requested${asked} · no Story Studio KH Mac has checked in yet.</div>`;
   }
   if (!report.reported_count) {
-    return `<div class="muted">Removal requested${asked} · not reported yet by any of ${report.total_instances} Story Macs.</div>`;
+    return `<div class="muted">Removal requested${asked} · not reported yet by any of ${report.total_instances} Story Studio KH Macs.</div>`;
   }
-  const parts = [`removed on ${report.removed_count} of ${report.total_instances} Story Macs`];
+  const parts = [`removed on ${report.removed_count} of ${report.total_instances} Story Studio KH Macs`];
   for (const item of report.kept_in_use || []) {
     const why = (item.channels && item.channels.length) ? `: used by channel ${item.channels.join(', ')}`
       : (item.detail ? `: ${item.detail}` : '');
@@ -2949,7 +2949,7 @@ async function addReceivedPack(button) {
     message.textContent = `Added ${added} of ${files.length}. Not added — ${failures.slice(0, 4).join('; ')}`;
   } else {
     message.className = 'msg good';
-    message.textContent = `${added} pack${added === 1 ? '' : 's'} added to the shelf and available to Story Studio.`;
+    message.textContent = `${added} pack${added === 1 ? '' : 's'} added to the shelf and available to Story Studio KH.`;
   }
 }
 
@@ -3114,7 +3114,7 @@ async function loadStatus() {
     if (foot) foot.className = 'nav-status';
     if (foot) foot.innerHTML = `<b>${s.providers.enabled}</b>/${s.providers.total} providers on · `
       + `<b>${s.models.publishable_models}</b> models offered<br>`
-      + (h.running ? 'Studio Hub running' : 'Studio Hub not running');
+      + (h.running ? 'Hub Studio KH running' : 'Hub Studio KH not running');
   } catch (e) {
     const stats = document.getElementById('stats');
     if (stats) stats.textContent = 'status error: ' + e.message;
@@ -3581,7 +3581,7 @@ function priceMoney(n) {
 // "who stated it" line, `url` the pricing page for a `provider_page` row.
 function priceInfo(m) {
   const src = m.price_source;
-  if (src === 'local') return { text: 'Free (your Macs)', title: 'Runs on your own Studio Hub Macs', source: 'your Macs', url: '' };
+  if (src === 'local') return { text: 'Free (your Macs)', title: 'Runs on your own Hub Studio KH Macs', source: 'your Macs', url: '' };
   if (src !== 'provider' && src !== 'provider_page') {
     return { text: 'Not published', title: 'Nobody stated a price for this model. Not the same as free.', source: '', url: '' };
   }
@@ -3635,7 +3635,7 @@ function modelRow(r) {
     <tr class="${r.enabled ? 'on' : ''}" data-model="${esc(key)}">
       <td><input type="checkbox" ${(fleet ? every : r.enabled) ? 'checked' : ''}
                  title="${fleet ? esc(`tick to enable on all ${r.locations_total} Macs that have this model`) : ''}"
-                 aria-label="${esc(`Offer ${r.display_name} to Story Studio`)}"
+                 aria-label="${esc(`Offer ${r.display_name} to Story Studio KH`)}"
                  onchange="${fleet
                    ? `toggleModelEverywhere('${esc(r.model_id)}','${esc(r.modality)}', this.checked)`
                    : `toggleModel('${esc(r.provider_id)}','${esc(r.model_id)}', this.checked)`}"></td>
@@ -4379,7 +4379,7 @@ function renderQueue(data) {
     </table>
     <h3 style="margin:24px 0 6px">Sites</h3>
     <p class="hint" style="margin:0 0 8px">What each location running work right now will accept,
-      as the worker last resolved it. A Studio Hub location sizes itself from the free machines it
+      as the worker last resolved it. A Hub Studio KH location sizes itself from the free machines it
       reports; “not resolved yet” means no job has been admitted to it since the gateway started.</p>
     <table class="grid">
       <thead><tr><th>Site</th><th>Running now</th><th>Budget</th></tr></thead>
@@ -4559,11 +4559,11 @@ function renderProviderStatus() {
   const parts = [];
   let health = 'ok';
   if (hub && hub.running === true) {
-    parts.push('Studio Hub running.');
+    parts.push('Hub Studio KH running.');
   } else if (hub) {
     health = 'bad';
     const why = String(hub.probe || hub.probe_status || '').trim();
-    parts.push(`Studio Hub is not running${why ? ` — ${esc(why)}` : ''}.`);
+    parts.push(`Hub Studio KH is not running${why ? ` — ${esc(why)}` : ''}.`);
   }
   if (local) {
     parts.push(`${local} local runner${local === 1 ? '' : 's'} ${local === 1 ? 'is' : 'are'} managed on the Fleet page.`);
@@ -4709,7 +4709,7 @@ function providerCard(p) {
   // form refused me" and "I can see why before trying".
   if (p.unserved_modalities && p.unserved_modalities.length) {
     const lanes = p.unserved_modalities.join(', ');
-    badges.push(`<span class="badge warn" title="This provider declares ${esc(lanes)}, but nothing on the gateway can run it. Models in that lane are never offered to Story Studio.">${esc(lanes)} unserved</span>`);
+    badges.push(`<span class="badge warn" title="This provider declares ${esc(lanes)}, but nothing on the gateway can run it. Models in that lane are never offered to Story Studio KH.">${esc(lanes)} unserved</span>`);
   }
   // Key state is a chip, and "no key" is the control that fixes it: it opens the card and puts
   // the cursor in the first field. A badge that only reports is a dead end.
@@ -4969,7 +4969,7 @@ const PROVIDER_TABS = [
   { key: 'list', title: 'Providers', icon: 'providers', hint: 'Keys, locations and the models each offers' },
   // SFX sits with the providers because it is the same kind of subject — a place a key is held.
   { key: 'sfx', title: 'SFX', icon: 'audio', hint: 'Where cue and bed audio comes from, and its key' },
-  { key: 'extension-workers', title: 'Workers', icon: 'person', hint: 'Chrome extensions that run image, video, and audio jobs for this Gateway' },
+  { key: 'extension-workers', title: 'Workers', icon: 'person', hint: 'Relay Studio KH browser extensions that run image, video, and audio jobs for Gateway Studio KH' },
   // Capacity is the settings-and-numbers half: concurrency, the live queue, measured limits and
   // pools are sections of one subject (how much runs, and what is holding it), not four pages.
   { key: 'capacity', title: 'Capacity', icon: 'analytics', hint: 'How much runs at once, what is waiting, and the pools that route around limits' },
@@ -5194,21 +5194,21 @@ async function ewTest(btn) {
   try {
     const data = await api('/extension-workers');
     if (data.enabled === false) {
-      say('Browser workers are off — turn them on in the Gateway app: Settings → Browser workers.');
+      say('Browser workers are off — turn them on in the Gateway Studio KH app: Settings → Browser workers.');
       return;
     }
     const w = (data.workers || []).find(x => x.worker_id === workerId);
-    if (!w) { say(`Unknown worker id — the Gateway does not list ${workerId}. Pair it here, or check the name the extension uses.`); return; }
+    if (!w) { say(`Unknown worker id — the Gateway does not list ${workerId}. Pair it here, or check the name Relay Studio KH uses.`); return; }
     if (!w.has_live_token) { say(`Token refused — this worker's token was revoked or replaced. Pair it again for a new one.`); return; }
     if (w.online === true) {
       say(`Connected — ${workerId} answered ${ewAgo(w.last_seen_at)}${w.current_job ? ` and is working on ${w.current_job.jobId}` : ' and is claiming work now'}.`);
       return;
     }
     if (w.last_seen_at == null) {
-      say(`${workerId} is paired but has never contacted this Gateway. In the extension's Gateway settings, check the address and paste the token again.`);
+      say(`${workerId} is paired but has never contacted this Gateway. In Relay Studio KH’s Gateway settings, check the address and paste the token again.`);
       return;
     }
-    say(`${workerId} is paired but silent — last checked in ${ewAgo(w.last_seen_at)}, and it should check in about every ${data.online_seconds || 90} s. Check that Chrome is open, the extension is on, and its Gateway address points here.`);
+    say(`${workerId} is paired but silent — last checked in ${ewAgo(w.last_seen_at)}, and it should check in about every ${data.online_seconds || 90} s. Check that Chrome is open, Relay Studio KH is on, and its Gateway address points here.`);
   } catch (e) {
     say(`Gateway unreachable — ${e.message}. Check the Gateway is running, then try again.`);
   } finally {
@@ -5246,7 +5246,7 @@ async function ewRotate(workerId, kind, btn) {
       body: JSON.stringify({ worker_id: workerId, kind }),
     });
     document.getElementById('ew-token-label').textContent =
-      `New token for ${workerId} — the previous one stopped working. Paste it into the extension; it stays on the row`;
+      `New token for ${workerId} — the previous one stopped working. Paste it into Relay Studio KH; it stays on the row`;
     const field = document.getElementById('ew-token-value');
     field.value = r.token;
     field.type = 'password';
@@ -5266,7 +5266,7 @@ async function ewRotate(workerId, kind, btn) {
 function ewShortProviderName(p) {
   return String((p && (p.display_name || p.id)) || '')
     .replace(/\s*\(browser extension\)\s*/i, '')
-    .replace(/^Story Studio\s+/i, '')
+    .replace(/^Story Studio(?:\s+KH)?\s+/i, '')
     .trim() || String((p && p.id) || '');
 }
 
@@ -5339,7 +5339,7 @@ function renderEwReadiness(data, providersList) {
     gates.push(ewGateRow('ok', 'On', '1. Browser workers switch (GATEWAY_EXTENSION_WORKERS)', 'Browser worker routes are active on this Gateway.'));
   } else {
     gates.push(ewGateRow('bad', 'Off', '1. Browser workers switch (GATEWAY_EXTENSION_WORKERS)',
-      'Turn it on in the Gateway app: Settings → Browser workers.',
+      'Turn it on in the Gateway Studio KH app: Settings → Browser workers.',
       '<button class="sm" type="button" onclick="loadExtensionWorkers()">Check again</button>'));
   }
 
@@ -5367,7 +5367,7 @@ function renderEwReadiness(data, providersList) {
       gates.push(ewGateRow(on.length ? 'warn' : 'bad',
         on.length ? `${on.length} of ${ext.length} on` : 'All off',
         '2. Extension providers enabled',
-        `${off.map(ewShortProviderName).join(', ')} off — Story Studio cannot pick models from a disabled provider.`,
+        `${off.map(ewShortProviderName).join(', ')} off — Story Studio KH cannot pick models from a disabled provider.`,
         buttons));
     }
   }
@@ -5475,7 +5475,7 @@ async function loadExtensionWorkers() {
       const accountsHead = document.getElementById('ew-accounts-head');
       if (accountsHead) accountsHead.hidden = true;
       const offStatus = document.getElementById('ew-status');
-      if (offStatus) offStatus.innerHTML = '<span class="dot warn"></span>Browser workers are off (the GATEWAY_EXTENSION_WORKERS switch) — turn it on in the Gateway app: Settings → Browser workers.';
+      if (offStatus) offStatus.innerHTML = '<span class="dot warn"></span>Browser workers are off (the GATEWAY_EXTENSION_WORKERS switch) — turn it on in the Gateway Studio KH app: Settings → Browser workers.';
       root.innerHTML = '<div class="empty">Nothing to list while browser workers are off — the line above says where to turn them on.</div>';
       return;
     }
@@ -5494,10 +5494,10 @@ async function loadExtensionWorkers() {
     if (status) {
       status.innerHTML = workers.length
         ? `<span class="dot"></span>${workers.length} worker${workers.length === 1 ? '' : 's'} · ${online} online · ${paired} paired · held jobs are never re-sent`
-        : '<span class="dot warn"></span>No browser worker is paired' + (IN_APP ? ' — Pair a worker adds one.' : ' — pair one in the Gateway app on this Mac.');
+        : '<span class="dot warn"></span>No browser worker is paired' + (IN_APP ? ' — Pair a worker adds one.' : ' — pair one in the Gateway Studio KH app on this Mac.');
     }
     root.innerHTML = workers.length ? workers.map((w, i) => ewCard(w, i)).join('')
-      : `<div class="empty">No browser worker is paired yet.${IN_APP ? ' Use Pair a worker above.' : ' Pair one in the Gateway app on this Mac.'}</div>`;
+      : `<div class="empty">No browser worker is paired yet.${IN_APP ? ' Use Pair a worker above.' : ' Pair one in the Gateway Studio KH app on this Mac.'}</div>`;
     if (accounts) {
       // The backend already dedupes by (provider, account_id); keep it so if a view ever repeats one.
       const seen = new Set();
@@ -5521,7 +5521,7 @@ async function loadExtensionWorkers() {
     if (accounts) accounts.innerHTML = '';
     const status = document.getElementById('ew-status');
     if (status) status.innerHTML = e.status === 404
-      ? '<span class="dot warn"></span>Browser workers are off (the GATEWAY_EXTENSION_WORKERS switch) — turn it on in the Gateway app: Settings → Browser workers.'
+      ? '<span class="dot warn"></span>Browser workers are off (the GATEWAY_EXTENSION_WORKERS switch) — turn it on in the Gateway Studio KH app: Settings → Browser workers.'
       : `<span class="dot bad"></span>Could not read browser workers — ${esc(e.message)}`;
     const accountsHead = document.getElementById('ew-accounts-head');
     if (accountsHead) accountsHead.hidden = true;
@@ -5549,7 +5549,7 @@ async function ewPair(btn) {
       body: JSON.stringify({ worker_id: workerId, kind }),
     });
     document.getElementById('ew-token-label').textContent =
-      'Paste it into the extension’s Gateway settings — it stays on the worker’s row, so you can copy it again';
+      'Paste it into Relay Studio KH’s Gateway settings — it stays on the worker’s row, so you can copy it again';
     document.getElementById('ew-token-value').value = r.token;
     document.getElementById('ew-token').style.display = '';
     ewSay(`Paired ${workerId}. Any earlier token for it stopped working.`);
@@ -5577,7 +5577,7 @@ async function ewMintManager(btn) {
       body: JSON.stringify({ manager_id: managerId, worker_ids: scope }),
     });
     document.getElementById('ew-token-label').textContent =
-      'Paste this into Relay now; it is shown once and cannot enable account spending or pair workers';
+      'Paste this into Relay Studio KH now; it is shown once and cannot enable account spending or pair workers';
     document.getElementById('ew-token-value').value = r.token;
     document.getElementById('ew-token').style.display = '';
     ewSay(`Minted a manager token for ${managerId}, scoped to ${scope.length} worker${scope.length === 1 ? '' : 's'}.`);
@@ -5622,7 +5622,7 @@ async function ewTokenCopy(btn) {
   if (!field || !field.value) return;
   try {
     await navigator.clipboard.writeText(field.value);
-    ewSay('Token copied. Paste it into the extension’s Gateway settings.');
+    ewSay('Token copied. Paste it into Relay Studio KH’s Gateway settings.');
   } catch {
     // Clipboard permission can be refused; the value is already visible after Show.
     ewSay('Could not copy automatically. Press Show and copy it by hand.', false);
@@ -5643,7 +5643,7 @@ async function ewTokenCopyField(btn) {
   if (!field || !field.value) return;
   try {
     await navigator.clipboard.writeText(field.value);
-    ewSay('Token copied. Paste it into the extension’s Gateway settings.');
+    ewSay('Token copied. Paste it into Relay Studio KH’s Gateway settings.');
   } catch {
     field.type = 'text';
     ewSay('Could not copy automatically — the token is shown; select it and copy.', false);
@@ -12224,7 +12224,7 @@ async function emptyTrashOne(key) {
   const mac = machines.find(m => trashKey(m) === key);
   if (!mac) return;
   const yes = await uiConfirm(
-    "This permanently deletes that Mac's Studio Hub Trash Folder and everything in its macOS Trash. "
+    "This permanently deletes that Mac's Hub Studio KH Trash Folder and everything in its macOS Trash. "
       + 'Nothing is kept, and it cannot be undone.',
     { title: `Empty ${mac.label || mac.machine}? This is permanent.`, confirmLabel: 'Empty permanently',
       danger: true });

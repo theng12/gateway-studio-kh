@@ -161,7 +161,7 @@ enum FleetTrash {
             guard let report = reports.first else { return }
             let alert = NSAlert()
             alert.messageText = "Trash Folder on \(report.name)"
-            alert.informativeText = summary(report) + (report.deletable ? "\n\nStudio Hub never empties it by itself." : "")
+            alert.informativeText = summary(report) + (report.deletable ? "\n\nHub Studio KH never empties it by itself." : "")
             if report.deletable {
                 alert.addButton(withTitle: "Close")
                 alert.addButton(withTitle: "Move to macOS Trash")
@@ -193,7 +193,7 @@ enum FleetTrash {
             alert.messageText = "Trash Folders on \(machines.count) Mac\(machines.count == 1 ? "" : "s")"
             var text = "\(size(total)) in \(fresh.reduce(0) { $0 + $1.count }) items on "
                 + "\(fresh.count) Mac\(fresh.count == 1 ? "" : "s"), counted from fresh readings. "
-                + "Studio Hub never empties them by itself."
+                + "Hub Studio KH never empties them by itself."
             if !notCounted.isEmpty {
                 text += "\n\(notCounted.count) Mac\(notCounted.count == 1 ? "" : "s") not counted (offline, stale or unknown)."
             }
@@ -259,12 +259,12 @@ enum FleetTrash {
         if reports.count == 1, let report = reports.first {
             sure.messageText = "Permanently delete \(report.count) item\(report.count == 1 ? "" : "s") "
                 + "(\(size(report.bytes))) on \(report.name)?"
-            sure.informativeText = "Exactly \(report.count) items, \(exact(report.bytes)), from the Studio Hub Trash "
+            sure.informativeText = "Exactly \(report.count) items, \(exact(report.bytes)), from the Hub Studio KH Trash "
                 + "Folder on \(report.name). They do not go to macOS Trash and cannot be recovered. If the Trash "
                 + "Folder changed since it was measured, nothing is deleted."
         } else {
             sure.messageText = "Permanently delete \(count) items (\(size(bytes))) on \(reports.count) Macs?"
-            sure.informativeText = "Exactly these, from each Mac's Studio Hub Trash Folder. They do not go to macOS "
+            sure.informativeText = "Exactly these, from each Mac's Hub Studio KH Trash Folder. They do not go to macOS "
                 + "Trash and cannot be recovered. A Mac whose Trash Folder changed since it was measured deletes nothing."
             sure.accessoryView = listView(reports.map {
                 "\($0.name): \($0.count) item\($0.count == 1 ? "" : "s"), \(exact($0.bytes)) (\(size($0.bytes)))"
@@ -367,7 +367,7 @@ enum FleetTrash {
         sure.alertStyle = .critical
         sure.messageText = machine == nil ? "Empty trash on every Mac?"
             : "Empty \(lines.first?.name ?? "this Mac")'s trash?"
-        sure.informativeText = "Permanently deletes the Studio Hub Trash Folder and everything in macOS Trash on "
+        sure.informativeText = "Permanently deletes the Hub Studio KH Trash Folder and everything in macOS Trash on "
             + (machine == nil ? "every Mac at every linked site" : "this Mac")
             + ". It cannot be recovered. A Mac whose own switch is off, whose Hub is older than 0.6.243, "
             + "or that is offline is skipped and says why.\n\n" + total(lines)

@@ -66,7 +66,7 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
         // primary action, beside Refresh in the heading rather than among the selection actions.
         PageKit.addFull(PageKit.heading(
             "Voices",
-            "Only the voices you enable here are offered to Story Studio.",
+            "Only the voices you enable here are offered to Story Studio KH.",
             actions: [
                 PageKit.primaryButton("Add Voices…", target: self, action: #selector(pickVoices)),
                 PageKit.button("Refresh", target: self, action: #selector(refreshVoices)),

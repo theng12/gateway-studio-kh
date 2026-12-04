@@ -289,7 +289,7 @@ final class BackupPanel: NSObject {
                 "Restore the backup made \(info["created_at"] as? String ?? "?") on \(info["host"] as? String ?? "?")?",
                 "\(files) files (\(Self.size(info["bytes"]))). " + roster
                     + "Every current file it replaces is moved to ~/Developer/_trash first; files that are not in "
-                    + "the backup are left alone. Restart the gateway and Studio Hub afterwards.",
+                    + "the backup are left alone. Restart Gateway Studio KH and Hub Studio KH afterwards.",
                 ok: "Restore"
             ) else {
                 self.statusLabel.stringValue = ""
@@ -305,7 +305,7 @@ final class BackupPanel: NSObject {
                     let safety = (done["safety_copy"] as? String).map { " Replaced files are in \($0)." } ?? ""
                     self.statusLabel.stringValue = written == 0
                         ? "Nothing to restore — every file already matches the backup."
-                        : "Restored \(written) file\(written == 1 ? "" : "s").\(safety) Restart the gateway and Studio Hub."
+                        : "Restored \(written) file\(written == 1 ? "" : "s").\(safety) Restart Gateway Studio KH and Hub Studio KH."
                     self.reload()
                 }
             }

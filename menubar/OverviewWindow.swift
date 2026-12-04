@@ -243,7 +243,7 @@ final class OverviewSection: NSObject, AppSection {
         tileRow.widthAnchor.constraint(lessThanOrEqualToConstant: 900).isActive = true
 
         // ---- models by modality
-        root.addArrangedSubview(sectionTitle("Offered to Story Studio"))
+        root.addArrangedSubview(sectionTitle("Offered to Story Studio KH"))
         modalityStack.orientation = .vertical
         modalityStack.alignment = .leading
         modalityStack.spacing = DS.Space.tight
@@ -399,12 +399,12 @@ final class OverviewSection: NSObject, AppSection {
             if configured == 0 {
                 self.guidanceLabel.stringValue =
                     "Getting started — no provider keys yet. Open the Provider Console and paste "
-                    + "a key; that provider's models then become available to enable and to Story Studio."
+                    + "a key; that provider's models then become available to enable and to Story Studio KH."
                 self.guidanceLabel.isHidden = false
             } else if liveModels == 0 {
                 self.guidanceLabel.stringValue =
                     "\(configured) provider\(configured == 1 ? "" : "s") configured, but no models "
-                    + "enabled. Open the Provider Console → Models tab and tick what Story Studio should offer."
+                    + "enabled. Open the Provider Console → Models tab and tick what Story Studio KH should offer."
                 self.guidanceLabel.isHidden = false
             } else {
                 self.guidanceLabel.isHidden = true
