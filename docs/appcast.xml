@@ -11,6 +11,15 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.322</title>
+      <pubDate>Fri, 04 Dec 2026 18:37:04 +0000</pubDate>
+      <sparkle:version>0.2.322</sparkle:version>
+      <sparkle:shortVersionString>0.2.322</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Free-First Priority Routing for Browser Workers.** Each paired browser worker now has a **Credit priority** setting (`Free (use first)` vs `Pro (overflow)`) so Pro/Paid overflow workers wait while eligible Free accounts have credits and take over automatically once Free accounts run out, pause, or go offline.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.322/4be934a39836-Gateway.Studio.KH-0.2.322-99b54c01-202612041835.dmg" length="65316658" type="application/octet-stream" sparkle:edSignature="9y4E9L/WV3mLzHeyzbo+rLFFBBOCd4yKCXtipisKpQyiDVGsVWMet7yMl7CvbdPGn9ataPEtaA+Addgbw+YwCw==" />
+    </item>
+    <item>
       <title>Version 0.2.321</title>
       <pubDate>Fri, 04 Dec 2026 17:14:47 +0000</pubDate>
       <sparkle:version>0.2.321</sparkle:version>
