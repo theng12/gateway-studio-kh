@@ -10,6 +10,14 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.319 — 2026-12-04
+
+- **Live Flow video controls and unified extension readiness.** Video workers report supported resolutions, output counts, and dynamic 3–15s durations cleanly, while unified `kind=all` worker inventories are preserved on claim with autopair dispatch enabled by default.
+- **Operator hold reconcile endpoint (`POST /admin/api/extension-workers/accounts/reconcile`).** Clears stuck `ACCOUNT_HELD` / `RECOVERY_UNKNOWN` account holds safely after verifying live Flow credit outcomes.
+- **Gateway KH Console and menubar standardization.** Consistent Gateway KH product branding, dynamic BrowserPasswordSettings port handling, and Guests / Run test / Fleet Trash & readiness views.
+
+---
+
 ## 0.2.318 — 2026-12-03
 
 - **The browser workers' own model lists are the catalogue now** (row 20261203-3). Each paired video or image worker reports the Flow models it actually captured, and the Gateway serves the union of the online workers' reports — the copied snapshot files are only the fallback while nobody has reported. A model the report does not list is no longer offered, and one a worker no longer reports drops out.
