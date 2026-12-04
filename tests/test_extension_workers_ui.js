@@ -401,3 +401,15 @@ test('remove confirms first and posts to the remove route', async () => {
   assert.deepEqual(accepted.calls[0], ['/extension-workers/w/remove', 'POST', undefined]);
   assert.match(accepted.nodes['ew-msg'].textContent, /Removed w\. Its finished jobs stay in Jobs/);
 });
+
+test('billing tier badge and priority selector update the worker tier', async () => {
+  const paidHtml = page({ inApp: true }).context.ewCard({ ...WORKER, billing_tier: 'paid' });
+  assert.match(paidHtml, /Pro · overflow/);
+  assert.match(paidHtml, /data-ew-tier="chrome-&lt;a&gt;"/);
+  assert.match(paidHtml, /<option value="paid" selected>Pro \(overflow\)<\/option>/);
+
+  const p = page({ answers: [{ ok: true, billing_tier: 'paid' }, { workers: [] }] });
+  await p.context.ewSetTier('ly38363638', 'paid', el());
+  assert.deepEqual(p.calls[0], ['/extension-workers/ly38363638/tier', 'PUT', JSON.stringify({ tier: 'paid' })]);
+  assert.match(p.nodes['ew-msg'].textContent, /Pro \(overflow\)/);
+});

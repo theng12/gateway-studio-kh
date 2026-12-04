@@ -44,6 +44,8 @@ SWITCH = "GATEWAY_EXTENSION_WORKERS"
 log = logging.getLogger("gateway.extension_workers")
 #: The kinds a worker may serve. `all` serves image, video, and audio from one unified extension.
 KINDS = frozenset({"video", "image", "audio", "all"})
+#: Credit-priority tiers for routing: `free` workers claim before `paid` overflow workers.
+BILLING_TIERS = ("free", "paid")
 
 
 def _worker_allows_kind(worker_kind: str | None, job_kind: str | None) -> bool:
@@ -258,12 +260,18 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
                       if row.get("kind") in KINDS and not row.get("revoked_at")}
             if not set(worker_ids).issubset(paired):
                 raise ValueError("manager scope must name already paired workers")
+        prev_tier = next(
+            (r.get("billing_tier") for r in reversed(list(rows.values()))
+             if r.get("worker_id") == worker_id and r.get("billing_tier") in BILLING_TIERS),
+            "free",
+        )
         for row in rows.values():
             if row.get("worker_id") == worker_id and not row.get("revoked_at"):
                 row["revoked_at"] = now
         rows[admin_session._digest(token)] = {"worker_id": worker_id, "kind": kind,
                                               "created_at": now, "revoked_at": None,
                                               "dispatch_enabled": dispatch_enabled if kind != "manager" else False,
+                                              **({"billing_tier": prev_tier} if kind != "manager" else {}),
                                               "credential_generation": uuid.uuid4().hex,
                                               # Owner, 2026-12-03: the token must be readable again any
                                               # time ("it's on my own computer"). Kept beside the digest
@@ -291,6 +299,25 @@ def set_dispatch(worker_id: str, enabled: bool) -> bool:
             return False
         for row in matched:
             row["dispatch_enabled"] = enabled
+        admin_session._write(_tokens_path(), {"workers": rows})
+    return True
+
+
+def set_billing_tier(worker_id: str, tier: str) -> bool:
+    """Set the credit-priority tier (`free` or `paid`) for a paired execution worker."""
+    if tier not in BILLING_TIERS:
+        raise ValueError("tier must be 'free' or 'paid'")
+    worker_id = str(worker_id or "").strip()
+    if not worker_id:
+        raise ValueError("worker_id is required")
+    with admin_session._lock:
+        rows = _rows()
+        matched = [row for row in rows.values()
+                   if row.get("worker_id") == worker_id and row.get("kind") in KINDS and not row.get("revoked_at")]
+        if not matched:
+            return False
+        for row in matched:
+            row["billing_tier"] = tier
         admin_session._write(_tokens_path(), {"workers": rows})
     return True
 
@@ -394,6 +421,9 @@ class WorkerJob:
     media_type: str | None = None
     error: str = ""
     ambiguous: bool = False
+    known_quote_value: float | None = None
+    known_quote_unit: str | None = None
+    insufficient_workers: set[str] = field(default_factory=set)
     changed: threading.Event = field(default_factory=threading.Event)
 
 
@@ -709,9 +739,60 @@ class _Broker:
             if previous_state is None or observation["observed_at"] > previous_state["observed_at"]:
                 entry["state"], entry["state_received_at"] = observation, now
 
+    def _free_worker_ready(self, rows: dict[str, dict], *, job: WorkerJob, provider: str,
+                           now: float, exclude_worker_id: str,
+                           required_credits: float | None = None,
+                           quote_unit: str | None = None) -> bool:
+        """True when an online, dispatch-enabled free worker can still pay for `job`."""
+        from . import runtime
+
+        for other_id, other_entry in list(self.workers.items()):
+            if other_id == exclude_worker_id or other_id in job.insufficient_workers:
+                continue
+            if not _current_worker(other_entry, rows):
+                continue
+            other_row = rows.get(other_entry.get("_token_id")) or {}
+            if (other_row.get("billing_tier") or "free") != "free":
+                continue
+            if other_row.get("dispatch_enabled") is not True:
+                continue
+            if not _worker_allows_kind(other_entry.get("kind"), job.kind):
+                continue
+            if job.kind == "audio" and not self._audio_member(other_entry, job.payload, now):
+                continue
+            other_account = other_entry.get("account")
+            if not other_account or other_account.get("provider") != provider:
+                continue
+            other_state = other_entry.get("state", other_account)
+            other_rev = other_row.get("control_revision")
+            if other_rev is not None and other_state.get("control_revision") != other_rev:
+                continue
+            if (other_state.get("connection") != "connected"
+                    or other_state.get("sign_in") != "signed_in"
+                    or other_state.get("readiness") != "ready"
+                    or not other_state.get("enabled")
+                    or other_state.get("paused")
+                    or not 0 <= now - float(other_state.get("observed_at") or 0) < online_seconds()):
+                continue
+            blocked, available = runtime.store.extension_account_available(
+                other_id, provider, other_account["account_id"],
+                quote_unit=quote_unit, now=now, max_age=online_seconds(),
+            )
+            if blocked:
+                continue
+            if available is not None:
+                if required_credits is not None:
+                    if available + 1e-9 < required_credits:
+                        continue
+                elif available <= 0:
+                    continue
+            return True
+        return False
+
     def claim(self, worker: dict, inventory: dict | None = None, quote: dict | None = None) -> WorkerJob | None:
         """A paid handoff is durable and account-reserved before the worker can execute it."""
         from . import runtime
+        from .store import ExtensionAccountRefused
 
         with admin_session._lock, self._lock:
             rows = _rows()
@@ -731,6 +812,7 @@ class _Broker:
                     raise ValueError("WORKER_BUSY: this worker already has an active job; report progress or its result")
             if rows[worker["_token_id"]].get("dispatch_enabled") is not True:
                 return None
+            worker_tier = rows[worker["_token_id"]].get("billing_tier") or "free"
             account = entry.get("account")
             if not account:
                 return None
@@ -757,17 +839,41 @@ class _Broker:
                 if account["provider"] != provider or not job.gateway_job_id:
                     continue
                 digest = extension_accounts.payload_sha256(job.payload)
+                matched_quote = (
+                    quote is not None
+                    and quote["payload_sha256"] == digest
+                    and quote["provider"] == account["provider"]
+                    and quote["account_id"] == account["account_id"]
+                )
+                if quote is not None and quote["payload_sha256"] == digest:
+                    job.known_quote_value = float(quote["value"])
+                    job.known_quote_unit = quote.get("unit")
+                req_credits = float(quote["value"]) if matched_quote else job.known_quote_value
+                req_unit = quote.get("unit") if matched_quote else job.known_quote_unit
+                if (worker_tier == "paid"
+                        and (req_credits is None or req_credits > 0)
+                        and self._free_worker_ready(
+                            rows, job=job, provider=provider, now=now,
+                            exclude_worker_id=worker["worker_id"],
+                            required_credits=req_credits, quote_unit=req_unit)):
+                    continue
                 if quote is None:
                     entry["quote_required"] = {"job": job.payload, "payloadSha256": digest,
                                                "executionAuthorized": False}
                     return None
-                if (quote["payload_sha256"] != digest or quote["provider"] != account["provider"]
-                        or quote["account_id"] != account["account_id"]):
+                if not matched_quote:
                     continue
-                reservation = runtime.store.extension_account_reserve(
-                    worker["worker_id"], worker["_token_id"], job_id=job.gateway_job_id,
-                    worker_job_id=job.job_id, payload_sha256=digest, quote=quote,
-                    now=now, max_age=online_seconds())
+                try:
+                    reservation = runtime.store.extension_account_reserve(
+                        worker["worker_id"], worker["_token_id"], job_id=job.gateway_job_id,
+                        worker_job_id=job.job_id, payload_sha256=digest, quote=quote,
+                        now=now, max_age=online_seconds())
+                except ExtensionAccountRefused as exc:
+                    if exc.code == "ACCOUNT_CREDITS":
+                        job.insufficient_workers.add(worker["worker_id"])
+                        job.known_quote_value = float(quote["value"])
+                        job.known_quote_unit = quote.get("unit")
+                    raise
                 if reservation is None:
                     return None
                 job.account_binding = {"provider": account["provider"], "accountId": account["account_id"]}
@@ -975,6 +1081,7 @@ def manager_view(worker_ids: list[str]) -> dict:
                          and 0 <= now - received < online_seconds())
             control = {"credentialGeneration": row.get("credential_generation") if row else None,
                        "dispatchEnabled": bool(row and row.get("dispatch_enabled") is True),
+                       "billingTier": (row.get("billing_tier") or "free") if row else "free",
                        "closeRequested": bool(row and row.get("close_requested") is True),
                        "revision": row.get("control_revision") if row else None,
                        "requestedAt": row.get("control_requested_at") if row else None,
@@ -1329,6 +1436,7 @@ def _admin_routes() -> None:
             # The newest token's dates: when this worker's key was made, and revoked (null = live).
             entry["created_at"], entry["revoked_at"] = row.get("created_at"), row.get("revoked_at")
             entry["kind"] = row.get("kind")
+            entry["billing_tier"] = row.get("billing_tier") or "free"
             if local and row.get("token"):
                 entry["token"] = row.get("token")   # newest token row wins, same as the dates
         for worker_id, seen in list(broker.workers.items()):
@@ -1339,6 +1447,7 @@ def _admin_routes() -> None:
         for entry in known.values():
             entry.setdefault("last_seen_at", None)
             entry.setdefault("credits", None)   # not reported yet: unknown, never 0
+            entry.setdefault("billing_tier", "free")
             entry["online"] = (entry["last_seen_at"] or 0) >= cutoff
             entry["queue_depth"] = broker.depth(entry.get("kind") or "")
             entry.setdefault("created_at", None)
@@ -1487,6 +1596,23 @@ def _admin_routes() -> None:
         if not changed:
             return _refusal(404, "WORKER_NOT_FOUND", "this worker has no live paired token")
         return {"ok": True, "worker_id": worker_id, "dispatch_enabled": body["enabled"]}
+
+    @router.put("/admin/api/extension-workers/{worker_id}/tier",
+                dependencies=[Depends(require_local_app)])
+    async def extension_workers_tier(worker_id: str, request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        body = await _json(request)
+        tier = body.get("tier")
+        if tier not in BILLING_TIERS:
+            return _refusal(422, "WORKER_CONTROL_INVALID", "tier must be 'free' or 'paid'")
+        try:
+            changed = set_billing_tier(worker_id, tier)
+        except ValueError as exc:
+            return _refusal(422, "WORKER_CONTROL_INVALID", str(exc))
+        if not changed:
+            return _refusal(404, "WORKER_NOT_FOUND", "this worker has no live paired token")
+        return {"ok": True, "worker_id": worker_id, "billing_tier": tier}
 
     @router.delete("/admin/api/extension-workers/{worker_id}",
                    dependencies=[Depends(require_local_app)])

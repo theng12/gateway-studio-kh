@@ -5273,6 +5273,11 @@ function ewCard(w, index = 0) {
       : 'models: none reported yet — the catalogue uses the copied list until the extension reports')
     : '';
   const preflight = w.preflight ? `<span class="badge">${esc(w.preflight)}</span>` : '';
+  const isPaid = w.billing_tier === 'paid';
+  const tierBadge = isPaid ? '<span class="badge warn">Pro · overflow</span>' : '';
+  const tierSelect = IN_APP && w.has_live_token
+    ? `<select class="sm" aria-label="Credit priority for ${esc(w.worker_id)}" data-ew-tier="${esc(w.worker_id)}" onchange="ewSetTier(this.dataset.ewTier, this.value, this)"><option value="free"${!isPaid ? ' selected' : ''}>Free (use first)</option><option value="paid"${isPaid ? ' selected' : ''}>Pro (overflow)</option></select>`
+    : '';
   const dispatchOn = !!(w.control && w.control.dispatchEnabled === true);
   const enableDispatchBtn = IN_APP && w.has_live_token && !dispatchOn
     ? `<button class="sm" type="button" data-ew-dispatch="${esc(w.worker_id)}" onclick="ewSetDispatch(this.dataset.ewDispatch, true, this)">Enable dispatch</button>`
@@ -5324,13 +5329,13 @@ function ewCard(w, index = 0) {
   return `<div class="card" style="padding:10px 12px" data-worker="${esc(w.worker_id)}">
     <div class="row" style="justify-content:space-between;align-items:center;gap:var(--s8)">
       <div style="min-width:0">
-        <b>${esc(w.worker_id)}</b> ${preflight} ${seen} ${paired}
+        <b>${esc(w.worker_id)}</b> ${preflight} ${tierBadge} ${seen} ${paired}
         <div class="hint" style="margin-top:2px">${credits}${w.current_job ? ' · working on a job' : ''}</div>
         ${models ? `<div class="hint" style="margin-top:2px">${esc(models)}</div>` : ''}
         <div class="hint" style="margin-top:2px">${esc(meaning)}</div>
       </div>
       <div class="row" style="gap:6px;flex:0 0 auto">
-        ${removeBtn}${newToken}${enableDispatchBtn}
+        ${removeBtn}${newToken}${tierSelect}${enableDispatchBtn}
         <button class="sm" type="button" title="Confirms this worker answers now" data-ew-test="${esc(w.worker_id)}" data-ew-test-index="${index}" onclick="ewTest(this)">Test</button>
         <button class="sm" type="button" aria-expanded="false" onclick="toggleEwDetail(${index}, this)">Details</button>
         <span class="overflow">
@@ -5497,6 +5502,23 @@ async function ewSetDispatch(workerId, enabled, btn) {
   } catch (e) {
     ewSay(`Could not change dispatch for ${workerId}: ${e.message}`, false);
     if (btn) btn.disabled = false;
+  }
+}
+
+async function ewSetTier(workerId, tier, el) {
+  if (el) el.disabled = true;
+  try {
+    await api(`/extension-workers/${encodeURIComponent(workerId)}/tier`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tier }),
+    });
+    ewSay(tier === 'paid'
+      ? `${workerId} set to Pro (overflow) — it will wait until enabled free accounts run out of credits.`
+      : `${workerId} set to Free (use first).`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not change priority for ${workerId}: ${e.message}`, false);
+    if (el) el.disabled = false;
   }
 }
 

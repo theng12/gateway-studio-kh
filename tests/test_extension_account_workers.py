@@ -621,3 +621,98 @@ class FreeAndConnectionStateTests(AccountWorkersTests):
         self.assertEqual(self.status()["workers"][0]["held_jobs"], [])
         self.assertEqual(self.status()["workers"][0]["connectionState"], "connected")
         self.assertEqual(self.claim(self.quote(next_job)).status_code, 200)
+
+    def _pair_ready(self, worker_id: str, account_id: str, *, credits: float = 50.0,
+                    tier: str | None = None, dispatch: bool = True) -> tuple[str, str]:
+        token = ew.mint(worker_id, "all")
+        if tier is not None:
+            res = self.local.put(f"/admin/api/extension-workers/{worker_id}/tier",
+                                 json={"tier": tier})
+            self.assertEqual(res.status_code, 200, res.text)
+        obs = observed_account(accountId=account_id, balance={"value": credits, "unit": "credits",
+                                                              "source": "fixture.balance", "observedAt": iso()})
+        self.assertEqual(self.client.post("/api/workers/telemetry", headers=self.auth(token),
+                                          json={"workerId": worker_id, "kind": "all", "account": obs}).status_code, 200)
+        self.assertTrue(runtime.store.extension_account_set_enabled("flow", account_id, True))
+        if dispatch:
+            self.assertEqual(self.local.put(f"/admin/api/extension-workers/{worker_id}/dispatch",
+                                            json={"enabled": True}).status_code, 200)
+        return token, account_id
+
+    def test_billing_tier_endpoint_validates_exposes_and_survives_rotation(self):
+        bad = self.local.put("/admin/api/extension-workers/account-video/tier", json={"tier": "gold"})
+        self.assertEqual(bad.status_code, 422)
+        missing = self.local.put("/admin/api/extension-workers/missing-worker/tier", json={"tier": "paid"})
+        self.assertEqual(missing.status_code, 404)
+
+        self.assertEqual(self.local.put("/admin/api/extension-workers/account-video/tier",
+                                        json={"tier": "paid"}).status_code, 200)
+        status = self.local.get("/admin/api/extension-workers").json()
+        row = next(w for w in status["workers"] if w["worker_id"] == "account-video")
+        self.assertEqual(row["billing_tier"], "paid")
+        self.assertEqual(self.status()["workers"][0]["control"]["billingTier"], "paid")
+
+        # Re-minting (rotating token) preserves the worker's Pro/Paid overflow tier.
+        ew.mint("account-video", "video")
+        status_after = self.local.get("/admin/api/extension-workers").json()
+        row_after = next(w for w in status_after["workers"] if w["worker_id"] == "account-video")
+        self.assertEqual(row_after["billing_tier"], "paid")
+
+    def test_free_first_priority_holds_paid_until_free_exhausted_or_unavailable(self):
+        free_tok, free_acc = self._pair_ready("worker-free", "free-acct", credits=50.0, tier="free")
+        paid_tok, paid_acc = self._pair_ready("ly38363638", "pro-acct", credits=1000.0, tier="paid")
+
+        def claim(worker_id: str, token: str, account_id: str, credits: float, job_obj=None, quote_val=None):
+            obs = observed_account(accountId=account_id,
+                                   balance={"value": credits, "unit": "credits",
+                                            "source": "fixture.balance", "observedAt": iso()})
+            body = {"workerId": worker_id, "kind": "video", "account": obs}
+            if job_obj is not None and quote_val is not None:
+                body["quote"] = self.quote(job_obj, accountId=account_id, value=quote_val)
+            return self.client.post("/api/workers/claim", headers=self.auth(token), json=body)
+
+        job1 = ew.broker.offer("video", {"kind": "video", "prompt": "clip 1"})
+        # Paid worker polls first -> held back (204) because worker-free has credits.
+        self.assertEqual(claim("ly38363638", paid_tok, paid_acc, 1000.0).status_code, 204)
+        # Even a zero-cost job runs directly on Paid without waiting.
+        zero_job = ew.broker.offer("video", {"kind": "video", "prompt": "zero cost"}, )
+        self.assertEqual(claim("ly38363638", paid_tok, paid_acc, 1000.0, zero_job, 0).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/workers/jobs/{zero_job.job_id}/result",
+                                          headers=self.auth(paid_tok),
+                                          files={"file": ("clip.mp4", b"mp4data", "video/mp4")},
+                                          data={"mediaType": "video/mp4"}).status_code, 200)
+
+        # Free worker claims job1, and while busy running job1, Paid still waits on job2.
+        job2 = ew.broker.offer("video", {"kind": "video", "prompt": "clip 2"})
+        self.assertEqual(claim("worker-free", free_tok, free_acc, 50.0, job1, 40).status_code, 200)
+        self.assertEqual(claim("ly38363638", paid_tok, paid_acc, 1000.0).status_code, 204)
+
+        # Complete job1, now Free only has 10 credits left (enough < 20 quote on job2).
+        self.assertEqual(self.client.post(f"/api/workers/jobs/{job1.job_id}/result",
+                                          headers=self.auth(free_tok),
+                                          files={"file": ("clip1.mp4", b"mp4data", "video/mp4")},
+                                          data={"mediaType": "video/mp4"}).status_code, 200)
+        # Free tries job2 (quote=20) with only 10 remaining credits -> 409 ACCOUNT_CREDITS.
+        self.assertEqual(claim("worker-free", free_tok, free_acc, 10.0, job2, 20).status_code, 409)
+        # Immediately afterward, Paid worker sees quoteRequired and claims job2 cleanly!
+        preview = claim("ly38363638", paid_tok, paid_acc, 1000.0)
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["quoteRequired"]["job"]["prompt"], "clip 2")
+        claimed_paid = claim("ly38363638", paid_tok, paid_acc, 1000.0, job2, 20)
+        self.assertEqual(claimed_paid.status_code, 200, claimed_paid.text)
+        self.assertEqual(claimed_paid.json()["accountBinding"]["accountId"], "pro-acct")
+
+        # Also if Free reports 0 balance, Paid claims job3 immediately on first poll.
+        self.assertEqual(self.client.post(f"/api/workers/jobs/{job2.job_id}/result",
+                                          headers=self.auth(paid_tok),
+                                          files={"file": ("clip2.mp4", b"mp4data", "video/mp4")},
+                                          data={"mediaType": "video/mp4"}).status_code, 200)
+        self.assertEqual(self.client.post("/api/workers/telemetry", headers=self.auth(free_tok),
+                                          json={"workerId": "worker-free", "kind": "all",
+                                                "account": observed_account(accountId=free_acc,
+                                                                            balance={"value": 0.0, "unit": "credits",
+                                                                                     "source": "fixture.balance",
+                                                                                     "observedAt": iso()})}).status_code, 200)
+        job3 = ew.broker.offer("video", {"kind": "video", "prompt": "clip 3"})
+        self.assertEqual(claim("ly38363638", paid_tok, paid_acc, 980.0, job3, 20).status_code, 200)
+

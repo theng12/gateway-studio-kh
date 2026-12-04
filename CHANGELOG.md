@@ -10,6 +10,12 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.322 — 2026-12-05
+
+- **Free-First Priority Routing for Browser Workers.** Each paired browser worker now carries a **Credit priority** setting (`Free (use first)` by default, or `Pro (overflow)` via the Workers tab or `PUT /admin/api/extension-workers/{worker_id}/tier`). Paid/Pro overflow workers automatically wait whenever an enabled Free worker is online and has enough credits (or unknown balance), then take over automatically once the Free accounts run out, hit `ACCOUNT_CREDITS`, pause, or go offline. Zero-cost (`0` credits) jobs still run directly without waiting.
+
+---
+
 ## 0.2.321 — 2026-12-05
 
 - **Browser-worker static video fallback parity & live-proven E2E generation.** `extension_video_models.json` and `video_capabilities._extension_records()` now publish `resolutions` (`360p`/`720p`) and `veo_3_1_t2v_lite` matching unified `story-studio-extension` `1.2.1` even before a worker checks in.

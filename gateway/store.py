@@ -2038,6 +2038,58 @@ class JobStore:
             ).fetchone()
         return job is not None
 
+    def extension_account_available(self, worker_id: str, provider: str, account_id: str, *,
+                                    quote_unit: str | None = None, now: float,
+                                    max_age: float) -> tuple[bool, float | None]:
+        """Return `(blocked, available_credits)` for a paired worker's observed account.
+
+        Used by free-first priority routing so a paid worker waits when an eligible free worker can
+        still pay for the queued job. `available_credits` is `None` when the account is eligible
+        and no numeric credit balance has been reported yet.
+        """
+        now = self._acc_seconds("now", now)
+        max_age = self._acc_seconds("max_age", max_age, positive=True)
+        worker_id = self._acc_text("worker_id", worker_id, limit=120, required=True)
+        provider = self._acc_text("provider", provider, limit=40, required=True)
+        account_id = self._acc_text("account_id", account_id, limit=120, required=True)
+        with self._lock:
+            account = self._conn.execute(
+                "SELECT * FROM extension_accounts WHERE provider = ? AND account_id = ?",
+                (provider, account_id),
+            ).fetchone()
+            if account is None or not self._acc_fresh(account["observed_at"], account["received_at"],
+                                                     now=now, max_age=max_age):
+                return True, None
+            if (account["connection"] != "connected" or account["sign_in"] != "signed_in"
+                    or account["readiness"] != "ready" or bool(account["paused"])
+                    or account["profile_enabled"] != 1 or account["gateway_enabled"] != 1):
+                return True, None
+            held = self._conn.execute(
+                "SELECT 1 FROM extension_account_reservations WHERE state = 'held' "
+                "AND (worker_id = ? OR (provider = ? AND account_id = ?)) LIMIT 1",
+                (worker_id, provider, account_id),
+            ).fetchone()
+            if held is not None:
+                return True, None
+            if account["balance_value"] is None:
+                return False, None
+            if not self._acc_fresh(account["balance_observed_at"], account["balance_received_at"],
+                                   now=now, max_age=max_age):
+                return True, None
+            if quote_unit is not None and account["balance_unit"] != quote_unit:
+                return True, None
+            live_rows = self._conn.execute(
+                "SELECT quote_unit, SUM(quote_value) AS total "
+                "FROM extension_account_reservations "
+                "WHERE provider = ? AND account_id = ? "
+                "AND state IN ('reserved','held','debited') GROUP BY quote_unit",
+                (provider, account_id),
+            ).fetchall()
+            if any(row["quote_unit"] != account["balance_unit"] for row in live_rows):
+                return True, None
+            reserved = sum(float(row["total"] or 0) for row in live_rows)
+            return False, max(0.0, float(account["balance_value"]) - reserved)
+
     def extension_account_status(self, *, now: float, max_age: float) -> list[dict[str, Any]]:
         """Current account snapshots plus balance/reservation aggregates; quotes are never balances."""
         now = self._acc_seconds("now", now)
