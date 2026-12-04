@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.321</title>
+      <pubDate>Fri, 04 Dec 2026 17:14:47 +0000</pubDate>
+      <sparkle:version>0.2.321</sparkle:version>
+      <sparkle:shortVersionString>0.2.321</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Browser-worker static video fallback parity & live-proven E2E generation.** `extension_video_models.json` and `video_capabilities._extension_records()` now publish `resolutions` (`360p`/`720p`) and `veo_3_1_t2v_lite` matching unified `story-studio-extension` `1.2.1`.
+- **Clearer Worker Test feedback & stale-doc cleanup.** `Test` on a connected worker explicitly reports `Connected (dispatch paused)` when dispatch is off.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.321/73684da7d6bf-Gateway.Studio.KH-0.2.321-f24a9754-202612041712.dmg" length="67814269" type="application/octet-stream" sparkle:edSignature="LjBsYo4T+V6QFqrtTwjXkL7kh4FZEeQHlzvYQqw+CHt0kc9Z9jtf628fILiBhCf89SoW258C+xJ6ukhfuhSwBw==" />
+    </item>
+    <item>
       <title>Version 0.2.320</title>
       <pubDate>Fri, 04 Dec 2026 10:26:40 +0000</pubDate>
       <sparkle:version>0.2.320</sparkle:version>
