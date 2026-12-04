@@ -10,6 +10,13 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.321 — 2026-12-05
+
+- **Browser-worker static video fallback parity & live-proven E2E generation.** `extension_video_models.json` and `video_capabilities._extension_records()` now publish `resolutions` (`360p`/`720p`) and `veo_3_1_t2v_lite` matching unified `story-studio-extension` `1.2.1` even before a worker checks in.
+- **Clearer Worker Test feedback & stale-doc cleanup.** `Test` on a connected worker now explicitly calls out when dispatch is paused (`Connected (dispatch paused)`), and `AGENTS.md` reflects automatic curated model enabling for browser-extension providers.
+
+---
+
 ## 0.2.320 — 2026-12-04
 
 - **Voice Library descriptions, sorting, and multi-filtering across API, Web Admin UI, and macOS menubar app.** Local voices now persist trimmed `description` metadata in `voices.json` and per-voice `metadata.json` (and provider voices support description overrides in `voices_state.json`), with inline Web Console editing and an **Edit Details…** sheet in the native Voices window covering description, gender, language, tags, and transcript.
