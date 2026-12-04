@@ -142,6 +142,7 @@
     font-family: ui-monospace, "SF Mono", monospace; font-size: 12px;
   }
   select, #m-q, #filter { font-family: inherit; font-size: 13px; }
+  select.sm { width: auto; padding: var(--s4) var(--s8); font-size: 12px; line-height: 1.3; }
   /* A secret input: masked by default, the eye shows or hides it (same control as the native app). */
   .secret { display: flex; align-items: center; gap: var(--s4); }
   .secret input { flex: 1 1 auto; min-width: 0; }
@@ -5334,7 +5335,7 @@ function ewCard(w, index = 0) {
         ${models ? `<div class="hint" style="margin-top:2px">${esc(models)}</div>` : ''}
         <div class="hint" style="margin-top:2px">${esc(meaning)}</div>
       </div>
-      <div class="row" style="gap:6px;flex:0 0 auto">
+      <div class="row" style="gap:6px;flex:0 0 auto;flex-wrap:nowrap;align-items:center">
         ${removeBtn}${newToken}${tierSelect}${enableDispatchBtn}
         <button class="sm" type="button" title="Confirms this worker answers now" data-ew-test="${esc(w.worker_id)}" data-ew-test-index="${index}" onclick="ewTest(this)">Test</button>
         <button class="sm" type="button" aria-expanded="false" onclick="toggleEwDetail(${index}, this)">Details</button>
