@@ -10,6 +10,12 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.323 — 2026-12-05
+
+- **Workers UI polish & 1-click Enable spending for all:** Fixed the worker priority selector (`Free (use first)` / `Pro (overflow)`) wrapping onto a separate line from `Test`, `Details`, and `⋯`, added an **Enable spending for all** / **Enable remaining** button to Step 4 of the readiness card, and replaced the multi-paragraph helper text with a concise `1 Chrome profile = 1 worker` guide.
+
+---
+
 ## 0.2.322 — 2026-12-05
 
 - **Free-First Priority Routing for Browser Workers.** Each paired browser worker now carries a **Credit priority** setting (`Free (use first)` by default, or `Pro (overflow)` via the Workers tab or `PUT /admin/api/extension-workers/{worker_id}/tier`). Paid/Pro overflow workers automatically wait whenever an enabled Free worker is online and has enough credits (or unknown balance), then take over automatically once the Free accounts run out, hit `ACCOUNT_CREDITS`, pause, or go offline. Zero-cost (`0` credits) jobs still run directly without waiting.
