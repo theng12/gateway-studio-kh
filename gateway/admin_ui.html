@@ -1487,16 +1487,8 @@
     </div>
     <div id="ew-readiness" style="margin-bottom:12px"></div>
     <div class="pane-status" id="ew-status">Reading browser workers…</div>
-    <p class="hint" style="margin:0 0 12px;max-width:760px">
-      Relay Studio KH browser extensions that run image, video, and audio jobs for Gateway Studio KH (Flow, Fish Audio, and ElevenLabs). Each
-      paid run spends provider credits, so a job a worker took and then went quiet on is <b>held, never sent again</b>.
-    </p>
-    <p class="hint" style="margin:-8px 0 12px;max-width:760px">
-      Pair creates a worker token saved in this Mac’s private worker-token file — copy it into Relay Studio KH’s
-      Gateway settings (Options → Gateway Studio KH) along with <b id="ew-base">this Gateway</b>.
-      The worker's id is the name you typed above; the extension fills it in by itself on its first
-      connect, so there is nothing else to copy. A worker that is working reads <b>online</b> with the
-      time it last checked in; while it runs an image, video, or audio job, Details shows the job it is on.
+    <p class="hint" style="margin:0 0 10px;max-width:760px">
+      <b>1 Chrome profile = 1 worker</b> (e.g. 5 Google accounts = 5 workers). Pair creates a token in this Mac’s <b>private worker-token file</b> — copy it into Relay Studio KH’s Gateway page along with <b id="ew-base">this Gateway</b> (never manually inside Chrome; the extension fills it in by itself on its first connect). Jobs a worker goes silent on are <b>held, never sent again</b>.
     </p>
     <div id="ew-pair" class="row" style="display:none;gap:var(--s8);margin-bottom:12px">
       <label for="ew-worker-id">Worker name</label>
@@ -1517,9 +1509,7 @@
       <button class="sm" type="button" id="ew-manager-btn" onclick="ewMintManager(this)">Mint manager token</button>
     </div>
     <p class="hint" style="margin:-4px 0 12px;max-width:760px">
-      The token is kept in this Mac’s private worker-token file (owner-only permissions), so the
-      worker’s row can Show or Copy it again at any time. Rotate replaces it: the old one stops
-      working and the extension must be updated.
+      Each row can Show or Copy it again any time; Rotate replaces it.
     </p>
     <div id="ew-token" class="row" style="display:none;gap:var(--s8);margin-bottom:12px">
       <label for="ew-token-value" id="ew-token-label">Paste this into Relay Studio KH’s Gateway settings (worker tokens stay in Details; manager tokens are shown once)</label>
@@ -5633,18 +5623,25 @@ function renderEwReadiness(data, providersList) {
       gates.push(ewGateRow('warn', 'Not observed', '4. Observed Flow / audio account enabled',
         'No account observed yet — open Flow or an audio provider in Chrome with the extension connected.'));
     } else if (!enabledAcc.length) {
-      const buttons = IN_APP ? disabledAcc.map(a =>
-        `<button class="sm primary" type="button" data-ew-provider="${esc(a.provider)}" data-ew-account="${esc(a.account_id)}" onclick="ewAccountToggle(this.dataset.ewProvider, this.dataset.ewAccount, false, this)">Enable spending (${esc(a.provider)} · ${esc(a.account_id)})</button>`
-      ).join('') : '';
+      const enableAllBtn = IN_APP && disabledAcc.length > 1
+        ? `<button class="sm primary" type="button" data-ew-enable-accounts="all" onclick="ewEnableAllAccounts(null, this)">Enable spending for all (${disabledAcc.length})</button>`
+        : '';
+      const perAccBtns = IN_APP && disabledAcc.length === 1
+        ? `<button class="sm primary" type="button" data-ew-provider="${esc(disabledAcc[0].provider)}" data-ew-account="${esc(disabledAcc[0].account_id)}" onclick="ewAccountToggle(this.dataset.ewProvider, this.dataset.ewAccount, false, this)">Enable spending (${esc(disabledAcc[0].provider)} · ${esc(disabledAcc[0].account_id)})</button>`
+        : '';
       gates.push(ewGateRow('bad', 'Spending off', '4. Observed Flow / audio account enabled',
         'New observed accounts start OFF until you explicitly enable spending.',
-        buttons));
+        enableAllBtn || perAccBtns));
     } else {
       passed += 1;
       const anyFresh = enabledAcc.some(a => a.fresh === true);
+      const remainingBtn = IN_APP && disabledAcc.length
+        ? `<button class="sm primary" type="button" data-ew-enable-accounts="remaining" onclick="ewEnableAllAccounts(null, this)">Enable remaining (${disabledAcc.length})</button>`
+        : '';
       gates.push(ewGateRow(anyFresh ? 'ok' : 'warn', anyFresh ? 'Enabled' : 'Enabled (stale)',
         '4. Observed Flow / audio account enabled',
-        `${enabledAcc.map(a => `${a.provider} · ${a.account_id}`).join(', ')}${anyFresh ? '' : ' — waiting for a fresh check-in'}.`));
+        `${enabledAcc.map(a => `${a.provider} · ${a.account_id}`).join(', ')}${disabledAcc.length ? ` (${disabledAcc.length} more still OFF)` : ''}${anyFresh ? '' : ' — waiting for a fresh check-in'}.`,
+        remainingBtn));
     }
   }
 
@@ -5816,6 +5813,38 @@ async function ewAccountToggle(provider, accountId, enabled, btn) {
   } catch (e) {
     ewSay(`Could not change ${accountId}: ${e.message}`, false);
     btn.disabled = false;
+  }
+}
+
+async function ewEnableAllAccounts(accountsList, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    let targets = Array.isArray(accountsList) ? accountsList : null;
+    if (!targets) {
+      const data = await api('/extension-workers');
+      const seen = new Set();
+      targets = (data.accounts || []).filter(a => {
+        if (!a || a.gateway_enabled === true) return false;
+        const key = `${a.provider}\u0000${a.account_id}`;
+        return seen.has(key) ? false : (seen.add(key), true);
+      });
+    }
+    if (!targets.length) {
+      ewSay('All observed accounts already have spending enabled.');
+      await loadExtensionWorkers();
+      return;
+    }
+    for (const a of targets) {
+      await api('/extension-workers/accounts/enabled', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: a.provider, account_id: a.account_id, enabled: true }),
+      });
+    }
+    ewSay(`Spending enabled for ${targets.length} observed account${targets.length === 1 ? '' : 's'}.`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not enable spending for all accounts: ${e.message}`, false);
+    if (btn) btn.disabled = false;
   }
 }
 

@@ -413,3 +413,21 @@ test('billing tier badge and priority selector update the worker tier', async ()
   assert.deepEqual(p.calls[0], ['/extension-workers/ly38363638/tier', 'PUT', JSON.stringify({ tier: 'paid' })]);
   assert.match(p.nodes['ew-msg'].textContent, /Pro \(overflow\)/);
 });
+
+test('ewEnableAllAccounts enables every disabled observed account and readiness shows Enable spending for all', async () => {
+  const { context, calls, nodes } = page({
+    answers: [
+      { ok: true },
+      { ok: true },
+      { enabled: true, workers: [], accounts: [] },
+    ],
+  });
+  await context.ewEnableAllAccounts([
+    { provider: 'flow', account_id: 'free-1', gateway_enabled: false },
+    { provider: 'flow', account_id: 'free-2', gateway_enabled: false },
+  ], el());
+  assert.deepEqual(calls[0], ['/extension-workers/accounts/enabled', 'PUT', JSON.stringify({ provider: 'flow', account_id: 'free-1', enabled: true })]);
+  assert.deepEqual(calls[1], ['/extension-workers/accounts/enabled', 'PUT', JSON.stringify({ provider: 'flow', account_id: 'free-2', enabled: true })]);
+  assert.match(nodes['ew-msg'].textContent, /Spending enabled for 2 observed accounts/);
+  assert.ok(source.includes('Enable spending for all'), 'Step 4 readiness renders Enable spending for all button');
+});
