@@ -3284,7 +3284,11 @@ def voices(
         rows = [
             r
             for r in rows
-            if term in r["display_name"].lower() or term in (r["description"] or "").lower()
+            if term in r["display_name"].lower()
+            or term in (r.get("description") or "").lower()
+            or term in (r.get("language") or "").lower()
+            or term in (r.get("gender") or "").lower()
+            or any(term in str(t).lower() for t in (r.get("tags") or []))
         ]
     return {"voices": rows, "models": rows}
 

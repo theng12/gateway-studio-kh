@@ -100,6 +100,35 @@ ID_SEPARATOR = "::"
 #: `tag_limits`, so the hint beside the input cannot drift from the refusal.
 TAG_MAX_LENGTH = 32
 MAX_TAGS = 12
+DESCRIPTION_MAX_LENGTH = 500
+
+
+def clean_description(value: Any) -> str:
+    """Normalise a voice description: trimmed, single-spaced whitespace, bounded.
+
+    Blank strings clear the field (`""`). Control characters and values over
+    `DESCRIPTION_MAX_LENGTH` are refused rather than silently truncated.
+    """
+    if not isinstance(value, str):
+        raise ValueError("Description must be text.")
+    text = " ".join(value.split())
+    if not text:
+        return ""
+    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        raise ValueError("A description cannot contain control characters.")
+    if len(text) > DESCRIPTION_MAX_LENGTH:
+        raise ValueError(f"Description is at most {DESCRIPTION_MAX_LENGTH} characters.")
+    return text
+
+
+def read_description(value: Any) -> str:
+    """Lenient description reader so malformed state never hides a voice."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    if not text or any(ord(char) < 32 or ord(char) == 127 for char in text):
+        return ""
+    return text[:DESCRIPTION_MAX_LENGTH]
 
 
 def clean_tags(values: Any) -> tuple[str, ...]:
@@ -670,7 +699,7 @@ class VoiceRegistry:
         # `hidden`: provider voices the owner removed from this Gateway ({provider: {voice: info}}).
         # They stay in the provider's account; Restore brings them back.
         self._data: dict[str, Any] = {"enabled": {}, "discovered": {}, "custom": {}, "hidden": {},
-                                      "tags": {}}
+                                      "tags": {}, "descriptions": {}}
         self._load()
 
     def _load(self) -> None:
@@ -681,7 +710,7 @@ class VoiceRegistry:
         except (json.JSONDecodeError, OSError):
             return
         if isinstance(parsed, dict):
-            for key in ("enabled", "discovered", "custom", "hidden", "tags"):
+            for key in ("enabled", "discovered", "custom", "hidden", "tags", "descriptions"):
                 if isinstance(parsed.get(key), dict):
                     self._data[key] = parsed[key]
 
@@ -734,27 +763,35 @@ class VoiceRegistry:
         """
         return read_tags((self._data["tags"].get(provider_id) or {}).get(provider_voice_id))
 
+    def _description_for(self, provider_id: str, provider_voice_id: str, fallback: str = "") -> str:
+        """A provider voice's description override, falling back to what discovery returned."""
+        override = (self._data.get("descriptions", {}).get(provider_id) or {}).get(provider_voice_id)
+        if isinstance(override, str) and override.strip():
+            return read_description(override)
+        return str(fallback or "")
+
     def _from_cached(self, provider_id: str) -> list[Voice]:
         cached = self._data["discovered"].get(provider_id) or {}
         out: list[Voice] = []
         for item in cached.get("voices") or []:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
+            pv_id = str(item.get("provider_voice_id") or "")
             out.append(
                 Voice(
                     id=str(item["id"]),
                     provider_id=str(item.get("provider_id") or provider_id),
-                    provider_voice_id=str(item.get("provider_voice_id") or ""),
+                    provider_voice_id=pv_id,
                     display_name=str(item.get("display_name") or ""),
                     source=str(item.get("source") or SOURCE_ACCOUNT),
                     language=str(item.get("language") or ""),
-                    description=str(item.get("description") or ""),
+                    description=self._description_for(provider_id, pv_id, str(item.get("description") or "")),
                     gender=str(item.get("gender") or ""),
                     accent=str(item.get("accent") or ""),
                     age=str(item.get("age") or ""),
                     preview_url=str(item.get("preview_url") or ""),
                     owned=bool(item.get("owned", True)),
-                    tags=self._tags_for(provider_id, str(item.get("provider_voice_id") or "")),
+                    tags=self._tags_for(provider_id, pv_id),
                     raw=item.get("raw") or {},
                 )
             )
@@ -786,17 +823,18 @@ class VoiceRegistry:
         out: list[Voice] = []
         for item in self._data["custom"].get(provider_id) or []:
             if isinstance(item, dict) and item.get("id"):
+                pv_id = str(item.get("provider_voice_id") or "")
                 out.append(
                     Voice(
                         id=str(item["id"]),
                         provider_id=provider_id,
-                        provider_voice_id=str(item.get("provider_voice_id") or ""),
+                        provider_voice_id=pv_id,
                         display_name=str(item.get("display_name") or ""),
                         source=SOURCE_ACCOUNT,
                         language=str(item.get("language") or ""),
-                        description=str(item.get("description") or ""),
+                        description=self._description_for(provider_id, pv_id, str(item.get("description") or "")),
                         owned=True,
-                        tags=self._tags_for(provider_id, str(item.get("provider_voice_id") or "")),
+                        tags=self._tags_for(provider_id, pv_id),
                         raw=item.get("raw") or {},
                     )
                 )
@@ -886,6 +924,24 @@ class VoiceRegistry:
                 self._data["tags"].pop(provider_id, None)
         self._save()
         return {"id": voice_id, "tags": list(cleaned)}
+
+    def set_description(self, voice_id: str, description: str) -> dict[str, Any]:
+        """Set or clear a **provider** voice's description override in registry state."""
+        provider_id, provider_voice_id = split_id(voice_id)
+        if not provider_voice_id:
+            raise KeyError(voice_id)
+        cleaned = clean_description(description)
+        bucket = self._data.setdefault("descriptions", {}).setdefault(provider_id, {})
+        if cleaned:
+            bucket[provider_voice_id] = cleaned
+        else:
+            bucket.pop(provider_voice_id, None)
+            if not bucket:
+                self._data["descriptions"].pop(provider_id, None)
+        self._save()
+        voice = self.find(voice_id)
+        effective = voice.description if voice is not None else cleaned
+        return {"id": voice_id, "description": effective}
 
     def add_custom(
         self,

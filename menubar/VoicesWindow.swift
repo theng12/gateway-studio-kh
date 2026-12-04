@@ -33,6 +33,11 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
 
     private var table: NSTableView!
     private var providerPopup: NSPopUpButton!
+    private var tagPopup: NSPopUpButton!
+    private var languagePopup: NSPopUpButton!
+    private var genderPopup: NSPopUpButton!
+    private var enabledPopup: NSPopUpButton!
+    private var sharedPopup: NSPopUpButton!
     private var libraryCheck: NSButton!
     private var searchField: NSSearchField!
     private var addByIdField: NSTextField!
@@ -43,6 +48,9 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
     private var addMenuItem: NSMenuItem?
     private var rows: [[String: Any]] = []
     private var providers: [(id: String, name: String, kind: String)] = []
+    private var knownTags: [String] = []
+    private var knownLanguages: [String] = []
+    private var descriptionMaxLength = 500
     private var libraryMode = false
     private var sound: NSSound?
     private var searchTimer: Timer?
@@ -105,6 +113,30 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
         let filters = PageKit.toolbar([providerPopup, searchField, libraryCheck, NSView(), summaryLabel])
         PageKit.addFull(filters, to: root)
 
+        tagPopup = makeFilterPopup([("All tags", "")])
+        languagePopup = makeFilterPopup([("All languages", "")])
+        genderPopup = makeFilterPopup([
+            ("All genders", ""),
+            ("Female", "f"),
+            ("Male", "m"),
+            ("Neutral", "n"),
+            ("Not stated", "unset"),
+        ])
+        enabledPopup = makeFilterPopup([
+            ("All states", ""),
+            ("Enabled", "enabled"),
+            ("Disabled", "disabled"),
+        ])
+        sharedPopup = makeFilterPopup([
+            ("All sharing", ""),
+            ("Fleet shared", "shared"),
+            ("Private", "private"),
+        ])
+        let secondaryFilters = PageKit.toolbar([
+            tagPopup, languagePopup, genderPopup, enabledPopup, sharedPopup, NSView(),
+        ])
+        PageKit.addFull(secondaryFilters, to: root)
+
         let actions = PageKit.toolbar([
             button("Select All Shown", #selector(selectAllShown)),
             button("Select None", #selector(selectNone)),
@@ -150,8 +182,11 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
         table.usesAlternatingRowBackgroundColors = false
         table.backgroundColor = .clear
         table.allowsMultipleSelection = true
-        // Right-click a row to remove it; acts on the clicked row (`removeClicked`).
+        // Right-click a row to edit details or remove it; acts on the clicked row.
         let rowMenu = NSMenu()
+        let editItem = NSMenuItem(title: "Edit Details…", action: #selector(editDetailsClicked), keyEquivalent: "")
+        editItem.target = self
+        rowMenu.addItem(editItem)
         let removeItem = NSMenuItem(title: "Remove Voice…", action: #selector(removeClicked), keyEquivalent: "")
         removeItem.target = self
         rowMenu.addItem(removeItem)
@@ -160,6 +195,14 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.intercellSpacing = NSSize(width: DS.Space.xs, height: 0)
         // The first two columns hold a checkbox and a play button; Voice and Description take the spare width.
+        let sortPrototypes: [String: NSSortDescriptor] = [
+            "on": NSSortDescriptor(key: "enabled", ascending: false),
+            "name": NSSortDescriptor(key: "name", ascending: true),
+            "clip": NSSortDescriptor(key: "imported_at", ascending: false),
+            "language": NSSortDescriptor(key: "language", ascending: true),
+            "fleet": NSSortDescriptor(key: "fleet", ascending: true),
+            "source": NSSortDescriptor(key: "source", ascending: true),
+        ]
         for (id, title, width, flexes) in [
             ("on", "", 34, false),
             ("preview", "", 30, false),
@@ -175,6 +218,7 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
             column.title = title
             column.width = CGFloat(width)
             column.minWidth = flexes ? 120 : CGFloat(width)
+            column.sortDescriptorPrototype = sortPrototypes[id]
             table.addTableColumn(column)
         }
 
@@ -235,9 +279,22 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
         // Three different things can happen to a recording — used whole, cut to a shorter aligned window,
         // or refused — and from the outside they look the same. This is where the app says which, per model.
         add("Reference…", #selector(checkReference))
+        add("Edit Details…", #selector(editDetails))
         add("Language and Transcript…", #selector(editTranscript))
         add("Stop Preview", #selector(stopPreview))
         return more
+    }
+
+    private func makeFilterPopup(_ options: [(String, String)]) -> NSPopUpButton {
+        let popup = NSPopUpButton()
+        popup.target = self
+        popup.action = #selector(filtersChanged)
+        popup.controlSize = .small
+        for (title, value) in options {
+            popup.addItem(withTitle: title)
+            popup.lastItem?.representedObject = value
+        }
+        return popup
     }
 
     private func button(_ title: String, _ action: Selector) -> NSButton {
@@ -537,25 +594,39 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
         let providerId = selectedProviderId()
         let library = libraryCheck.state == .on && supportsLibrary(providerId)
         addMenuItem?.isEnabled = library
+        for popup in [tagPopup, languagePopup, genderPopup, enabledPopup, sharedPopup] {
+            popup?.isEnabled = !library
+        }
         reloadGeneration += 1
         let generation = reloadGeneration
 
         let query = searchField.stringValue.trimmingCharacters(in: .whitespaces)
-        var path: String
+        var components = URLComponents(string: library ? "/admin/api/voices/library" : "/admin/api/voices")!
+        var items: [URLQueryItem] = []
         if library {
-            path = "/admin/api/voices/library?provider_id=\(providerId)"
-            if !query.isEmpty {
-                path += "&q=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
-            }
+            items.append(URLQueryItem(name: "provider_id", value: providerId))
+            if !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
         } else {
-            path = "/admin/api/voices"
-            var parts: [String] = []
-            if !providerId.isEmpty { parts.append("provider_id=\(providerId)") }
-            if !query.isEmpty {
-                parts.append("q=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
+            if !providerId.isEmpty { items.append(URLQueryItem(name: "provider_id", value: providerId)) }
+            if !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
+            let tag = selectedPopupValue(tagPopup)
+            if !tag.isEmpty { items.append(URLQueryItem(name: "tag", value: tag)) }
+            let language = selectedPopupValue(languagePopup)
+            if !language.isEmpty { items.append(URLQueryItem(name: "language", value: language)) }
+            let gender = selectedPopupValue(genderPopup)
+            if !gender.isEmpty { items.append(URLQueryItem(name: "gender", value: gender)) }
+            let enabled = selectedPopupValue(enabledPopup)
+            if !enabled.isEmpty { items.append(URLQueryItem(name: "enabled", value: enabled)) }
+            let shared = selectedPopupValue(sharedPopup)
+            if !shared.isEmpty { items.append(URLQueryItem(name: "shared", value: shared)) }
+            if let descriptor = table?.sortDescriptors.first,
+               let sortKey = Self.apiSortKey(for: descriptor.key) {
+                items.append(URLQueryItem(name: "sort", value: sortKey))
+                items.append(URLQueryItem(name: "order", value: descriptor.ascending ? "asc" : "desc"))
             }
-            if !parts.isEmpty { path += "?" + parts.joined(separator: "&") }
         }
+        if !items.isEmpty { components.queryItems = items }
+        let path = components.string ?? (library ? "/admin/api/voices/library" : "/admin/api/voices")
 
         GatewayAPI.get(path) { [weak self] result in
             guard let self else { return }
@@ -564,7 +635,12 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
             switch result {
             case .success(let payload):
                 self.rows = payload["voices"] as? [[String: Any]] ?? []
+                if let maxLen = payload["description_max_length"] as? Int, maxLen > 0 {
+                    self.descriptionMaxLength = maxLen
+                }
                 self.loadProviders(from: payload)
+                self.loadDynamicFilterPopups(from: payload)
+                self.applyActiveSort()
                 self.summaryLabel.textColor = .secondaryLabelColor
                 if self.libraryMode {
                     self.summaryLabel.stringValue =
@@ -592,6 +668,120 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
             self.table.selectRowIndexes(indexes, byExtendingSelection: false)
             completion?()
         }
+    }
+
+    private func selectedPopupValue(_ popup: NSPopUpButton?) -> String {
+        (popup?.selectedItem?.representedObject as? String) ?? ""
+    }
+
+    private func loadDynamicFilterPopups(from payload: [String: Any]) {
+        if let tags = payload["tag_suggestions"] as? [String], tags != knownTags {
+            let chosen = selectedPopupValue(tagPopup)
+            knownTags = tags
+            tagPopup.removeAllItems()
+            tagPopup.addItem(withTitle: "All tags")
+            tagPopup.lastItem?.representedObject = ""
+            for tag in tags {
+                tagPopup.addItem(withTitle: tag)
+                tagPopup.lastItem?.representedObject = tag
+            }
+            if let item = tagPopup.itemArray.first(where: { $0.representedObject as? String == chosen }) {
+                tagPopup.select(item)
+            }
+        }
+        if let langs = payload["languages"] as? [String], langs != knownLanguages {
+            let chosen = selectedPopupValue(languagePopup)
+            knownLanguages = langs
+            languagePopup.removeAllItems()
+            languagePopup.addItem(withTitle: "All languages")
+            languagePopup.lastItem?.representedObject = ""
+            for lang in langs {
+                languagePopup.addItem(withTitle: lang.uppercased())
+                languagePopup.lastItem?.representedObject = lang
+            }
+            languagePopup.addItem(withTitle: "Not stated")
+            languagePopup.lastItem?.representedObject = "unset"
+            if let item = languagePopup.itemArray.first(where: { $0.representedObject as? String == chosen }) {
+                languagePopup.select(item)
+            }
+        }
+    }
+
+    private static func apiSortKey(for columnKey: String?) -> String? {
+        switch columnKey {
+        case "name": return "name"
+        case "imported_at": return "imported_at"
+        case "language": return "language"
+        case "enabled": return "enabled"
+        case "source": return "provider"
+        default: return nil
+        }
+    }
+
+    private func applyActiveSort() {
+        guard let descriptor = table?.sortDescriptors.first, let key = descriptor.key else { return }
+        let ascending = descriptor.ascending
+        func nameOf(_ row: [String: Any]) -> String {
+            (row["display_name"] as? String ?? "").lowercased()
+        }
+        func fleetRank(_ row: [String: Any]) -> Int {
+            guard (row["provider_id"] as? String) == Self.localProviderId else { return 2 }
+            return (row["permission_acknowledged"] as? Bool) == true ? 0 : 1
+        }
+        rows.sort { a, b in
+            switch key {
+            case "enabled":
+                let ea = (a["enabled"] as? Bool ?? false) ? 1 : 0
+                let eb = (b["enabled"] as? Bool ?? false) ? 1 : 0
+                if ea != eb { return ascending ? ea < eb : ea > eb }
+            case "imported_at":
+                let da = a["imported_at"] as? Double
+                let db = b["imported_at"] as? Double
+                switch (da, db) {
+                case let (x?, y?) where x != y:
+                    return ascending ? x < y : x > y
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    break
+                }
+            case "language":
+                let la = (a["language"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+                let lb = (b["language"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+                if la.isEmpty != lb.isEmpty { return !la.isEmpty }
+                if la != lb { return ascending ? la < lb : la > lb }
+            case "fleet":
+                let fa = fleetRank(a)
+                let fb = fleetRank(b)
+                if fa != fb { return ascending ? fa < fb : fa > fb }
+            case "source":
+                let sa = (a["source"] as? String ?? "").lowercased()
+                let sb = (b["source"] as? String ?? "").lowercased()
+                if sa != sb { return ascending ? sa < sb : sa > sb }
+            case "name":
+                let na = nameOf(a)
+                let nb = nameOf(b)
+                if na != nb { return ascending ? na < nb : na > nb }
+            default:
+                break
+            }
+            return nameOf(a) < nameOf(b)
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        let preserved = selectedVoiceIDs()
+        applyActiveSort()
+        table.reloadData()
+        var indexes = IndexSet()
+        for (index, row) in rows.enumerated() {
+            if let id = row["id"] as? String, preserved.contains(id) {
+                indexes.insert(index)
+            }
+        }
+        table.selectRowIndexes(indexes, byExtendingSelection: false)
     }
 
     private func loadProviders(from payload: [String: Any]) {
@@ -864,6 +1054,186 @@ final class VoicesSection: NSObject, AppSection, NSTableViewDataSource, NSTableV
                                 ok: true)
                 }
             }
+        }
+    }
+
+    @objc private func editDetailsClicked() {
+        let row = table.clickedRow
+        guard row >= 0, row < rows.count else { return }
+        openEditDetails(for: rows[row])
+    }
+
+    @objc private func editDetails() {
+        let chosen = selectedRows()
+        guard chosen.count == 1 else {
+            report("Pick exactly one voice to edit its details.", ok: false)
+            return
+        }
+        openEditDetails(for: chosen[0])
+    }
+
+    private func openEditDetails(for voice: [String: Any]) {
+        guard let voiceId = voice["id"] as? String else { return }
+        let isLocal = (voice["provider_id"] as? String) == Self.localProviderId
+        if isLocal {
+            GatewayAPI.get("/admin/api/voices/\(Self.pathComponent(voiceId))/reference") { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .failure(let error):
+                    self.report("Could not read it — \(error.localizedDescription)", ok: false)
+                case .success(let payload):
+                    self.presentEditDetails(voice: voice, referencePayload: payload, isLocal: true)
+                }
+            }
+        } else {
+            presentEditDetails(voice: voice, referencePayload: [:], isLocal: false)
+        }
+    }
+
+    private func presentEditDetails(
+        voice: [String: Any],
+        referencePayload: [String: Any],
+        isLocal: Bool
+    ) {
+        guard let voiceId = voice["id"] as? String else { return }
+        let name = (referencePayload["display_name"] as? String)
+            ?? (voice["display_name"] as? String)
+            ?? "this voice"
+
+        let descriptionField = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        descriptionField.placeholderString = "Short voice description (up to \(descriptionMaxLength) chars)"
+        descriptionField.stringValue = (referencePayload["description"] as? String)
+            ?? (voice["description"] as? String)
+            ?? ""
+        let descRow = NSStackView(views: [
+            PageKit.label("Description", .secondary, colour: .secondaryLabelColor),
+            descriptionField,
+        ])
+        descRow.spacing = 8
+
+        let tagsField = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        tagsField.placeholderString = "Comma-separated tags (e.g. khmer, narration)"
+        let currentTags = voice["tags"] as? [String] ?? []
+        tagsField.stringValue = currentTags.joined(separator: ", ")
+        let tagsRow = NSStackView(views: [
+            PageKit.label("Tags", .secondary, colour: .secondaryLabelColor),
+            tagsField,
+        ])
+        tagsRow.spacing = 8
+
+        var arranged: [NSView] = [descRow]
+        var genderPopup: NSPopUpButton?
+        var languageCombo: NSComboBox?
+        var includeCheck: NSButton?
+        var transcriptView: NSTextView?
+
+        if isLocal {
+            let clip = referencePayload["clip"] as? [String: Any] ?? [:]
+
+            let gPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 200, height: 26))
+            for (label, value) in [
+                ("Not stated", ""),
+                ("Female", "f"),
+                ("Male", "m"),
+                ("Neutral", "n"),
+            ] {
+                gPopup.addItem(withTitle: label)
+                gPopup.lastItem?.representedObject = value
+            }
+            let currentGender = ((referencePayload["gender"] as? String) ?? (voice["gender"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespaces).lowercased()
+            if let match = gPopup.itemArray.first(where: { ($0.representedObject as? String) == currentGender }) {
+                gPopup.select(match)
+            }
+            genderPopup = gPopup
+            let genderRow = NSStackView(views: [
+                PageKit.label("Gender", .secondary, colour: .secondaryLabelColor),
+                gPopup,
+            ])
+            genderRow.spacing = 8
+
+            let langCombo = NSComboBox(frame: NSRect(x: 0, y: 0, width: 200, height: 26))
+            langCombo.addItems(withObjectValues: ["km", "en", "th", "vi", "zh", "ja", "ko", "fr", "es", "de"])
+            langCombo.placeholderString = "km for Khmer, en for English"
+            langCombo.stringValue = (referencePayload["language"] as? String)
+                ?? (voice["language"] as? String)
+                ?? ""
+            languageCombo = langCombo
+            let languageRow = NSStackView(views: [
+                PageKit.label("Language", .secondary, colour: .secondaryLabelColor),
+                langCombo,
+            ])
+            languageRow.spacing = 8
+
+            let include = NSButton(checkboxWithTitle: "Include reference transcript", target: nil, action: nil)
+            include.state = ((clip["include_reference_transcript"] as? Bool) ?? true) ? .on : .off
+            includeCheck = include
+
+            let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 120))
+            text.isRichText = false
+            text.font = TextRole.body.font
+            text.string = clip["transcript_text"] as? String ?? ""
+            text.isVerticallyResizable = true
+            text.textContainer?.widthTracksTextView = true
+            transcriptView = text
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 120))
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .bezelBorder
+            scroll.documentView = text
+
+            arranged.append(contentsOf: [genderRow, languageRow, tagsRow, include, scroll])
+        } else {
+            arranged.append(tagsRow)
+        }
+
+        let stack = NSStackView(views: arranged)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.frame = NSRect(x: 0, y: 0, width: 460, height: isLocal ? 290 : 72)
+
+        let alert = NSAlert()
+        alert.messageText = "Edit details — \(name)"
+        alert.informativeText = isLocal
+            ? "Description, gender, language, tags, and optional transcript travel with this voice to Story Studio KH and Hub Studio KH."
+            : "Update the Gateway description override and tags for this provider voice. Leave Description blank to restore the provider's default."
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.closeOnEscape()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let parsedTags = tagsField.stringValue
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var body: [String: Any] = [
+            "voice_id": voiceId,
+            "description": descriptionField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            "tags": parsedTags,
+        ]
+        if isLocal {
+            let on = includeCheck?.state == .on
+            let words = transcriptView?.string.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if on && words.isEmpty {
+                report("Type the words spoken in the clip, or turn the transcript off.", ok: false)
+                return
+            }
+            body["gender"] = (genderPopup?.selectedItem?.representedObject as? String) ?? ""
+            body["language"] = languageCombo?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            body["include"] = on
+            if on { body["transcript"] = words }
+        }
+
+        GatewayAPI.post("/admin/api/voices/settings", body: body) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.report("Could not save details — \(error.localizedDescription)", ok: false)
+            case .success:
+                self.report("Saved details for \(name).", ok: true)
+            }
+            self.reload()
         }
     }
 

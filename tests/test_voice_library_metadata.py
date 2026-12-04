@@ -22,7 +22,7 @@ from gateway import api, voice_import  # noqa: E402
 from gateway import voices as voice_mod  # noqa: E402
 from gateway.providers import registry as provider_registry  # noqa: E402
 
-CATALOG = Path(os.environ["GATEWAY_VOICES_OUT"])
+CATALOG = voice_import.catalog_path()
 
 
 class VoiceLibraryMetadataSortFilterTests(unittest.TestCase):

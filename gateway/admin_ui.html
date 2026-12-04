@@ -1141,10 +1141,38 @@
     <div id="analytics-image-jobs"><div class="empty">Reading image jobs…</div></div>
   </section>
   <section id="view-voices" style="display:none">
-    <div class="heading"><h1>Voices</h1><p>Organize voices with tags. Tags are shared with Story Studio KH and accompany a voice when you share it.</p></div>
-    <div class="filters">
-      <div class="grow"><input id="voice-search" type="search" placeholder="Search voices" aria-label="Search voices" oninput="renderVoiceTags()"></div>
+    <div class="heading"><h1>Voices</h1><p>Manage descriptions, tags, sorting, and filters. Metadata and tags are shared with Story Studio KH and Hub Studio KH when you share a voice.</p></div>
+    <div class="filters" style="flex-wrap:wrap;gap:8px">
+      <div class="grow"><input id="voice-search" type="search" placeholder="Search voices, descriptions, or tags" aria-label="Search voices" oninput="renderVoiceTags()"></div>
       <select id="voice-tag-filter" aria-label="Filter by tag" onchange="renderVoiceTags()"><option value="">All tags</option></select>
+      <select id="voice-lang-filter" aria-label="Filter by language" onchange="renderVoiceTags()"><option value="">All languages</option></select>
+      <select id="voice-gender-filter" aria-label="Filter by gender" onchange="renderVoiceTags()">
+        <option value="">All genders</option>
+        <option value="f">Female</option>
+        <option value="m">Male</option>
+        <option value="n">Neutral</option>
+        <option value="unset">Not stated</option>
+      </select>
+      <select id="voice-provider-filter" aria-label="Filter by provider" onchange="renderVoiceTags()"><option value="">All providers</option></select>
+      <select id="voice-enabled-filter" aria-label="Filter by enabled state" onchange="renderVoiceTags()">
+        <option value="">All states</option>
+        <option value="enabled">Enabled</option>
+        <option value="disabled">Disabled</option>
+      </select>
+      <select id="voice-shared-filter" aria-label="Filter by fleet sharing" onchange="renderVoiceTags()">
+        <option value="">All sharing</option>
+        <option value="shared">Fleet shared</option>
+        <option value="private">Private</option>
+      </select>
+      <select id="voice-sort" aria-label="Sort voices" onchange="renderVoiceTags()">
+        <option value="name-asc">Name (A–Z)</option>
+        <option value="name-desc">Name (Z–A)</option>
+        <option value="imported_at-desc">Newest first</option>
+        <option value="language-asc">Language</option>
+        <option value="provider-asc">Provider</option>
+        <option value="enabled-desc">Enabled first</option>
+        <option value="duration-desc">Longest sample</option>
+      </select>
     </div>
     <p class="hint" id="voice-tag-limits"></p>
     <div id="voice-tag-status" class="msg" role="status"></div>
@@ -3152,6 +3180,22 @@ async function playVoiceSample(id, status) {
 /* -------------------------------- voice tags ------------------------------- */
 let voiceTagRows = [];
 let voiceTagLimits = null;
+let voiceDescriptionMaxLength = 500;
+let editingVoiceDescriptionId = '';
+function voiceGenderLabel(code) {
+  const value = String(code || '').trim().toLowerCase();
+  if (value === 'f' || value === 'female') return 'Female';
+  if (value === 'm' || value === 'male') return 'Male';
+  if (value === 'n' || value === 'neutral') return 'Neutral';
+  return '';
+}
+function voiceGenderCode(code) {
+  const value = String(code || '').trim().toLowerCase();
+  if (value === 'f' || value === 'female') return 'f';
+  if (value === 'm' || value === 'male') return 'm';
+  if (value === 'n' || value === 'neutral') return 'n';
+  return '';
+}
 async function loadVoiceTags() {
   const status = document.getElementById('voice-tag-status');
   status.textContent = 'Loading voices…';
@@ -3159,26 +3203,122 @@ async function loadVoiceTags() {
     const data = await api('/voices');
     voiceTagRows = data.voices || [];
     voiceTagLimits = data.tag_limits;
+    voiceDescriptionMaxLength = Number(data.description_max_length) || 500;
     const filter = document.getElementById('voice-tag-filter');
     const selected = filter.value;
     filter.replaceChildren(new Option('All tags', ''));
     (data.tag_suggestions || []).forEach(tag => filter.add(new Option(tag, tag)));
     filter.value = selected;
+    const langFilter = document.getElementById('voice-lang-filter');
+    if (langFilter && langFilter.replaceChildren) {
+      const prevLang = langFilter.value;
+      langFilter.replaceChildren(new Option('All languages', ''));
+      const seenLangs = new Set();
+      (data.languages || []).forEach(lang => {
+        const key = String(lang || '').trim();
+        if (key && !seenLangs.has(key.toLocaleLowerCase())) {
+          seenLangs.add(key.toLocaleLowerCase());
+          langFilter.add(new Option(key.toUpperCase(), key));
+        }
+      });
+      langFilter.add(new Option('Not stated', 'unset'));
+      langFilter.value = prevLang;
+    }
+    const provFilter = document.getElementById('voice-provider-filter');
+    if (provFilter && provFilter.replaceChildren) {
+      const prevProv = provFilter.value;
+      provFilter.replaceChildren(new Option('All providers', ''));
+      (data.providers || []).forEach(provider => {
+        if (provider && provider.id) provFilter.add(new Option(provider.name || provider.id, provider.id));
+      });
+      provFilter.value = prevProv;
+    }
     document.getElementById('voice-tag-limits').textContent =
-      `Up to ${voiceTagLimits.max_tags} tags per voice, ${voiceTagLimits.max_length} characters each.`;
+      `Up to ${voiceTagLimits.max_tags} tags per voice (${voiceTagLimits.max_length} chars each) · Descriptions up to ${voiceDescriptionMaxLength} chars.`;
     status.textContent = '';
     renderVoiceTags();
   } catch (error) { status.textContent = `Could not load voices: ${error.message}`; }
 }
 function renderVoiceTags() {
-  const query = document.getElementById('voice-search').value.trim().toLocaleLowerCase();
-  const tag = document.getElementById('voice-tag-filter').value.toLocaleLowerCase();
-  const rows = voiceTagRows.filter(v => (!tag || (v.tags || []).some(t => t.toLocaleLowerCase() === tag)) &&
-    (!query || [v.display_name, v.description, ...(v.tags || [])].some(s => String(s || '').toLocaleLowerCase().includes(query))));
+  const elVal = id => {
+    const node = document.getElementById(id);
+    return node && typeof node.value === 'string' ? node.value : '';
+  };
+  const query = elVal('voice-search').trim().toLocaleLowerCase();
+  const tag = elVal('voice-tag-filter').toLocaleLowerCase();
+  const lang = elVal('voice-lang-filter').trim().toLocaleLowerCase();
+  const gender = elVal('voice-gender-filter').trim().toLocaleLowerCase();
+  const provider = elVal('voice-provider-filter').trim();
+  const enabledState = elVal('voice-enabled-filter').trim().toLocaleLowerCase();
+  const sharedState = elVal('voice-shared-filter').trim().toLocaleLowerCase();
+  const sortMode = elVal('voice-sort') || 'name-asc';
+  const rows = voiceTagRows.filter(v => {
+    if (tag && !(v.tags || []).some(t => String(t).toLocaleLowerCase() === tag)) return false;
+    if (lang) {
+      const vLang = String(v.language || '').trim().toLocaleLowerCase();
+      if (lang === 'unset') { if (vLang) return false; }
+      else if (vLang !== lang) return false;
+    }
+    if (gender) {
+      const vGender = voiceGenderCode(v.gender);
+      if (gender === 'unset') { if (vGender) return false; }
+      else if (vGender !== gender) return false;
+    }
+    if (provider && String(v.provider_id || '') !== provider) return false;
+    if (enabledState === 'enabled' && !v.enabled) return false;
+    if (enabledState === 'disabled' && v.enabled) return false;
+    if (sharedState === 'shared' && v.permission_acknowledged !== true) return false;
+    if (sharedState === 'private' && !(v.source === 'local' && v.permission_acknowledged === false)) return false;
+    if (query) {
+      const hit = [v.display_name, v.description, v.language, v.gender, v.provider, v.source, ...(v.tags || [])]
+        .some(s => String(s || '').toLocaleLowerCase().includes(query));
+      if (!hit) return false;
+    }
+    return true;
+  });
+  const cmpName = (a, b) => String(a.display_name || '').localeCompare(String(b.display_name || ''), undefined, { sensitivity: 'base' });
+  const sorted = [...rows];
+  if (sortMode === 'name-desc') {
+    sorted.sort((a, b) => cmpName(b, a));
+  } else if (sortMode === 'imported_at-desc') {
+    sorted.sort((a, b) => {
+      const da = Number.isFinite(Number(a.imported_at)) && a.imported_at != null ? Number(a.imported_at) : -Infinity;
+      const db = Number.isFinite(Number(b.imported_at)) && b.imported_at != null ? Number(b.imported_at) : -Infinity;
+      return db !== da ? db - da : cmpName(a, b);
+    });
+  } else if (sortMode === 'duration-desc') {
+    sorted.sort((a, b) => {
+      const da = Number.isFinite(Number(a.duration_seconds)) && a.duration_seconds != null ? Number(a.duration_seconds) : -Infinity;
+      const db = Number.isFinite(Number(b.duration_seconds)) && b.duration_seconds != null ? Number(b.duration_seconds) : -Infinity;
+      return db !== da ? db - da : cmpName(a, b);
+    });
+  } else if (sortMode === 'language-asc') {
+    sorted.sort((a, b) => {
+      const la = String(a.language || '').trim().toLocaleLowerCase();
+      const lb = String(b.language || '').trim().toLocaleLowerCase();
+      if (!la && lb) return 1;
+      if (la && !lb) return -1;
+      return la !== lb ? la.localeCompare(lb) : cmpName(a, b);
+    });
+  } else if (sortMode === 'provider-asc') {
+    sorted.sort((a, b) => {
+      const pa = String(a.provider || a.provider_id || '').toLocaleLowerCase();
+      const pb = String(b.provider || b.provider_id || '').toLocaleLowerCase();
+      return pa !== pb ? pa.localeCompare(pb) : cmpName(a, b);
+    });
+  } else if (sortMode === 'enabled-desc') {
+    sorted.sort((a, b) => {
+      const ea = a.enabled ? 1 : 0;
+      const eb = b.enabled ? 1 : 0;
+      return eb !== ea ? eb - ea : cmpName(a, b);
+    });
+  } else {
+    sorted.sort(cmpName);
+  }
   const container = document.getElementById('voice-tag-rows');
   container.replaceChildren();
-  if (!rows.length) { container.textContent = 'No voices match these filters.'; return; }
-  rows.forEach(voice => {
+  if (!sorted.length) { container.textContent = 'No voices match these filters.'; return; }
+  sorted.forEach(voice => {
     const row = document.createElement('div'); row.className = 'card-head';
     const main = document.createElement('div'); main.className = 'card-main';
     const name = document.createElement('div'); name.className = 'name'; name.textContent = voice.display_name + (voice.guest_owner ? ` · ${voice.guest_owner.label}` : '');
@@ -3190,7 +3330,38 @@ function renderVoiceTags() {
       ? ` · ${voice.locations_enabled} of ${voice.locations_total} location${voice.locations_total === 1 ? '' : 's'}`
       : '';
     const howLong = Number.isFinite(voice.duration_seconds) ? ` · sample 0:${String(Math.round(voice.duration_seconds)).padStart(2, '0')}` : '';
-    meta.textContent = `${voice.provider || 'provider not recorded'}${voice.language ? ' · ' + voice.language : ''}${where}${howLong}`;
+    const genderLabel = voiceGenderLabel(voice.gender);
+    const sharingLabel = voice.source === 'local'
+      ? (voice.permission_acknowledged === true ? ' · Fleet shared' : ' · Private')
+      : '';
+    meta.textContent = `${voice.provider || 'provider not recorded'}${voice.language ? ' · ' + voice.language : ''}${genderLabel ? ' · ' + genderLabel : ''}${sharingLabel}${where}${howLong}`;
+    const descWrap = document.createElement('div'); descWrap.className = 'row';
+    if (editingVoiceDescriptionId === voice.id) {
+      const descInput = document.createElement('input');
+      descInput.type = 'text';
+      descInput.value = voice.description || '';
+      descInput.placeholder = 'Add a voice description…';
+      descInput.maxLength = voiceDescriptionMaxLength;
+      descInput.setAttribute('aria-label', `Description for ${voice.display_name}`);
+      const saveDesc = document.createElement('button'); saveDesc.className = 'sm'; saveDesc.textContent = 'Save';
+      const cancelDesc = document.createElement('button'); cancelDesc.className = 'sm'; cancelDesc.textContent = 'Cancel';
+      saveDesc.onclick = () => saveVoiceDescription(voice, descInput.value);
+      cancelDesc.onclick = () => { editingVoiceDescriptionId = ''; renderVoiceTags(); };
+      descInput.onkeydown = event => {
+        if (event.key === 'Enter') { event.preventDefault(); saveDesc.click(); }
+        else if (event.key === 'Escape') { event.preventDefault(); cancelDesc.click(); }
+      };
+      descWrap.append(descInput, saveDesc, cancelDesc);
+    } else {
+      const descText = document.createElement('span');
+      descText.className = 'hint';
+      descText.textContent = voice.description ? voice.description : 'No description';
+      const editDesc = document.createElement('button'); editDesc.className = 'sm';
+      editDesc.textContent = voice.description ? 'Edit description' : 'Add description';
+      editDesc.setAttribute('aria-label', `Edit description for ${voice.display_name}`);
+      editDesc.onclick = () => { editingVoiceDescriptionId = voice.id; renderVoiceTags(); };
+      descWrap.append(descText, editDesc);
+    }
     const sampleStatus = document.createElement('span'); sampleStatus.className = 'hint';
     const sample = document.createElement('button'); sample.className = 'sm'; sample.textContent = voice.has_preview ? 'Play' : 'No sample';
     const enable = document.createElement('button'); enable.className = 'sm'; enable.textContent = voice.enabled ? 'Disable' : 'Enable';
@@ -3203,6 +3374,8 @@ function renderVoiceTags() {
     const summary = document.createElement('summary'); summary.textContent = 'Details';
     const lines = document.createElement('div');
     lines.innerHTML = [
+      `Description: ${voice.description ? esc(voice.description) : 'not provided'}`,
+      `Gender: ${genderLabel ? esc(genderLabel) : 'not provided'}`,
       `Tone: ${(voice.emotion_tags || []).length ? esc(voice.emotion_tags.join(', ')) : 'not provided'}`,
       `Best for: ${voice.usage_suggestion ? esc(voice.usage_suggestion) : 'not provided'}`,
       `Voice id: <span class="m-id">${esc(voice.id)}</span>`,
@@ -3217,15 +3390,24 @@ function renderVoiceTags() {
     });
     const input = document.createElement('input'); input.placeholder = 'Add a tag';
     input.setAttribute('aria-label', `Add a tag to ${voice.display_name}`);
-    input.setAttribute('list', 'voice-tag-suggestions'); input.maxLength = voiceTagLimits.max_length;
+    input.setAttribute('list', 'voice-tag-suggestions'); input.maxLength = (voiceTagLimits && voiceTagLimits.max_length) || 32;
     const add = document.createElement('button'); add.className = 'sm'; add.textContent = 'Add';
     add.onclick = () => { if (input.value.trim()) saveVoiceTags(voice, [...(voice.tags || []), input.value]); };
     input.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); add.click(); } };
-    main.append(name, meta, sample, sampleStatus, enable, profile, tags); row.append(main, input, add); container.append(row);
+    main.append(name, meta, descWrap, sample, sampleStatus, enable, profile, tags); row.append(main, input, add); container.append(row);
   });
   const list = document.createElement('datalist'); list.id = 'voice-tag-suggestions';
   [...document.getElementById('voice-tag-filter').options].slice(1).forEach(option => list.append(new Option(option.value)));
   container.append(list);
+}
+async function saveVoiceDescription(voice, description) {
+  const status = document.getElementById('voice-tag-status');
+  try {
+    await api('/voices/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({voice_id:voice.id, description})});
+    editingVoiceDescriptionId = '';
+    await loadVoiceTags();
+    status.textContent = 'Description saved.';
+  } catch (error) { status.textContent = `Could not save description: ${error.message}`; }
 }
 async function saveVoiceTags(voice, tags) {
   const status = document.getElementById('voice-tag-status');

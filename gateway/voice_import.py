@@ -170,6 +170,7 @@ def write_voice_files(entry: dict) -> None:
                 "full_name": entry.get("full_name"),
                 "language": entry.get("language"),
                 "gender": entry.get("gender"),
+                "description": str(entry.get("description") or ""),
                 "audio_sha256": entry.get("audio_sha256"),
                 # The reference file this folder serves (a proper WAV after
                 # normalisation) and its own digest; `audio_sha256` names the original.
@@ -308,16 +309,17 @@ def _read_tags(value: Any) -> tuple[str, ...]:
 
 def update_voice(voice_id: str, *, language: str | None = None, include: bool | None = None,
                  transcript: str | None = None, gender: str | None = None,
-                 tags: list[str] | None = None) -> dict:
-    """Change a voice's language label, reference transcript and/or tags. `None` leaves a field alone.
+                 tags: list[str] | None = None, description: str | None = None) -> dict:
+    """Change a voice's language label, reference transcript, description, gender and/or tags.
+    `None` leaves a field alone.
 
     Transcript on needs words to send: the text given here, a transcript already saved, or
     timed segments — on with none of those would be off while saying otherwise. Off keeps
-    whatever is saved, so turning it back on restores it. An empty language clears the label.
-    Tags replace the whole list (an empty list clears them) and are cleaned before storage,
-    so a duplicate or an over-long tag is refused rather than stored.
+    whatever is saved, so turning it back on restores it. An empty language or description
+    clears that field. Tags replace the whole list (an empty list clears them) and are
+    cleaned before storage, so a duplicate or an over-long tag is refused rather than stored.
     """
-    from .voices import clean_tags
+    from .voices import clean_description, clean_tags
 
     wanted = catalogue_id(voice_id)
     label = None if language is None else str(language).strip()
@@ -325,6 +327,7 @@ def update_voice(voice_id: str, *, language: str | None = None, include: bool | 
         raise ValueError("A language is a code like km or en, or a short name, up to 40 letters.")
     text = None if transcript is None else str(transcript).strip()
     cleaned_tags = None if tags is None else list(clean_tags(tags))
+    cleaned_desc = None if description is None else clean_description(description)
     payload = _read_catalog()
     for entry in payload.get("voices") or []:
         if str(entry.get("id")) != wanted:
@@ -347,13 +350,19 @@ def update_voice(voice_id: str, *, language: str | None = None, include: bool | 
                 entry.pop("gender", None)
         if cleaned_tags is not None:
             entry["tags"] = cleaned_tags
+        if cleaned_desc is not None:
+            if cleaned_desc:
+                entry["description"] = cleaned_desc
+            else:
+                entry.pop("description", None)
         write_voice_files(entry)
         _write_catalog(payload)
         return {"id": wanted, "language": str(entry.get("language") or ""),
                 "gender": str(entry.get("gender") or ""),
                 "include_reference_transcript": transcript_included(entry),
                 "reference_transcript": str(entry.get("reference_transcript") or ""),
-                **({"tags": list(_read_tags(entry.get("tags")))} if tags is not None else {})}
+                **({"tags": list(_read_tags(entry.get("tags")))} if tags is not None else {}),
+                **({"description": str(entry.get("description") or "")} if description is not None else {})}
     raise KeyError(voice_id)
 
 

@@ -3332,6 +3332,152 @@ def _voice_attribution(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_VOICE_GENDER_ALIASES = {
+    "m": "m",
+    "male": "m",
+    "f": "f",
+    "female": "f",
+    "n": "n",
+    "neutral": "n",
+    "unset": "",
+    "none": "",
+}
+
+
+def _filter_and_sort_voices(
+    rows: list[dict[str, Any]],
+    *,
+    q: str | None = None,
+    tag: str | None = None,
+    language: str | None = None,
+    gender: str | None = None,
+    only_enabled: bool = False,
+    enabled: str | None = None,
+    shared: str | None = None,
+    sort: str | None = None,
+    order: str | None = None,
+) -> list[dict[str, Any]]:
+    filtered = list(rows)
+    if only_enabled:
+        filtered = [r for r in filtered if r.get("enabled", True)]
+    if enabled is not None and enabled.strip():
+        state = enabled.strip().lower()
+        if state in {"true", "1", "yes", "enabled", "on"}:
+            filtered = [r for r in filtered if r.get("enabled") is True]
+        elif state in {"false", "0", "no", "disabled", "off"}:
+            filtered = [r for r in filtered if r.get("enabled") is False]
+    if tag is not None and tag.strip():
+        wanted_tag = tag.strip().casefold()
+        filtered = [
+            r for r in filtered
+            if any(str(t).strip().casefold() == wanted_tag for t in (r.get("tags") or []))
+        ]
+    if language is not None and language.strip():
+        wanted_lang = language.strip().casefold()
+        if wanted_lang in {"unset", "none"}:
+            filtered = [r for r in filtered if not str(r.get("language") or "").strip()]
+        else:
+            filtered = [r for r in filtered if str(r.get("language") or "").strip().casefold() == wanted_lang]
+    if gender is not None and gender.strip():
+        raw_gender = gender.strip().casefold()
+        wanted_gender = _VOICE_GENDER_ALIASES.get(raw_gender, raw_gender)
+        if wanted_gender == "":
+            filtered = [r for r in filtered if not str(r.get("gender") or "").strip()]
+        else:
+            filtered = [
+                r for r in filtered
+                if _VOICE_GENDER_ALIASES.get(str(r.get("gender") or "").strip().casefold(),
+                                             str(r.get("gender") or "").strip().casefold()) == wanted_gender
+            ]
+    if shared is not None and shared.strip():
+        mode = shared.strip().lower()
+        if mode in {"shared", "true", "1", "yes"}:
+            filtered = [r for r in filtered if r.get("permission_acknowledged") is True]
+        elif mode in {"private", "false", "0", "no"}:
+            filtered = [
+                r for r in filtered
+                if r.get("source") == "local" and r.get("permission_acknowledged") is False
+            ]
+    if q and q.strip():
+        needle = q.strip().lower()
+        filtered = [
+            r for r in filtered
+            if any(
+                needle in str(val or "").lower()
+                for val in (
+                    r.get("display_name"),
+                    r.get("description"),
+                    r.get("language"),
+                    r.get("gender"),
+                    r.get("provider"),
+                    r.get("source"),
+                )
+            )
+            or any(needle in str(t).lower() for t in (r.get("tags") or []))
+        ]
+
+    sort_key = (sort or "").strip().lower()
+    if not sort_key:
+        return filtered
+
+    order_key = (order or "").strip().lower()
+    if order_key not in {"asc", "desc"}:
+        order_key = "desc" if sort_key in {"imported_at", "newest", "enabled", "duration"} else "asc"
+    descending = order_key == "desc"
+
+    def _name_key(r: dict[str, Any]) -> str:
+        return str(r.get("display_name") or "").casefold()
+
+    if sort_key in {"imported_at", "newest", "duration"}:
+        field = "duration_seconds" if sort_key == "duration" else "imported_at"
+
+        def _num_val(r: dict[str, Any]) -> tuple[bool, float, str]:
+            raw = r.get(field)
+            try:
+                num = float(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                num = None
+            if num is None:
+                return (True, 0.0, _name_key(r))
+            return (False, -num if descending else num, _name_key(r))
+
+        return sorted(filtered, key=_num_val)
+
+    if sort_key == "language":
+        def _lang_val(r: dict[str, Any]) -> str:
+            return str(r.get("language") or "").strip().casefold()
+
+        present = [r for r in filtered if _lang_val(r)]
+        absent = [r for r in filtered if not _lang_val(r)]
+        present.sort(key=lambda r: (_lang_val(r), _name_key(r)), reverse=descending)
+        absent.sort(key=_name_key)
+        return present + absent
+
+    if sort_key == "provider":
+        filtered.sort(
+            key=lambda r: (
+                str(r.get("provider") or r.get("provider_id") or "").casefold(),
+                _name_key(r),
+            ),
+            reverse=descending,
+        )
+        return filtered
+
+    if sort_key == "enabled":
+        # Default `desc` puts enabled rows first; `asc` puts disabled rows first.
+        def _enabled_val(r: dict[str, Any]) -> tuple[int, str]:
+            flag = 1 if r.get("enabled") else 0
+            return (-flag if descending else flag, _name_key(r))
+
+        return sorted(filtered, key=_enabled_val)
+
+    if sort_key == "name":
+        filtered.sort(key=_name_key, reverse=descending)
+        return filtered
+
+    return filtered
+
+
 @router.get("/api/voices", dependencies=[Depends(require_guest_or_admin)])
 def list_voices(
     request: Request,
@@ -3340,6 +3486,13 @@ def list_voices(
     source: str | None = None,
     only_enabled: bool = False,
     model_id: str | None = None,
+    tag: str | None = None,
+    language: str | None = None,
+    gender: str | None = None,
+    enabled: str | None = None,
+    shared: str | None = None,
+    sort: str | None = None,
+    order: str | None = None,
 ) -> dict[str, Any]:
     """The voice library, or — with `model_id` — the voices one model can actually use.
 
@@ -3354,29 +3507,33 @@ def list_voices(
     `provider` rather than this route's own field spellings: those are the published
     names, and the console prints the published name.
     """
+    from .voices import DESCRIPTION_MAX_LENGTH, tag_suggestions, voices_for_model
+
     guest = guest_identity(request)
     guest_id = str((guest or {}).get("guest_id") or "")
     if model_id:
-        from .voices import tag_suggestions, voices_for_model
-
         rows = voices_for_model(model_id, guest_id=guest_id) if guest else voices_for_model(model_id)
         if guest:
             own = {v.id: v for v in voice_registry().voices() if _guest_can_see_voice(guest, v)}
             rows = [{**r, **{k: v for k, v in own[r["id"]].as_dict().items()
                               if k in ("guest_owner", "guest_status", "guest_error", "guest_note", "has_preview")}}
                     for r in rows if r["id"] in own]
-        if q:
-            needle = q.strip().lower()
-            rows = [
-                r
-                for r in rows
-                if needle in (r.get("display_name") or "").lower()
-                or needle in (r.get("description") or "").lower()
-                or needle in (r.get("language") or "").lower()
-            ]
+        rows = _filter_and_sort_voices(
+            rows,
+            q=q,
+            tag=tag,
+            language=language,
+            gender=gender,
+            only_enabled=only_enabled,
+            enabled=enabled,
+            shared=shared,
+            sort=sort,
+            order=order,
+        )
         discovered = voice_registry().voices(provider_id=provider_id)
         if guest:
             discovered = [v for v in discovered if _guest_can_see_voice(guest, v)]
+        languages = sorted({v.language.strip() for v in discovered if v.language.strip()}, key=str.casefold)
         return {
             "voices": rows,
             "matched": len(rows),
@@ -3387,7 +3544,9 @@ def list_voices(
             "enabled": sum(1 for v in discovered if voice_registry().is_enabled(v)),
             "summary": voice_registry().summary() if not guest else {"discovered": len(discovered), "enabled": sum(1 for v in discovered if voice_registry().is_enabled(v))},
             "tag_limits": _voice_tag_limits(),
+            "description_max_length": DESCRIPTION_MAX_LENGTH,
             "tag_suggestions": tag_suggestions(discovered),
+            "languages": languages,
             "providers": [
                 {"id": d.id, "name": d.display_name, "kind": d.kind}
                 for d in registry.definitions()
@@ -3404,22 +3563,23 @@ def list_voices(
         rows.append(data | {"enabled": voices.is_enabled(voice)} | _voice_attribution(data))
     if source:
         rows = [r for r in rows if r["source"] == source]
-    if only_enabled:
-        rows = [r for r in rows if r["enabled"]]
-    if q:
-        needle = q.strip().lower()
-        rows = [
-            r
-            for r in rows
-            if needle in r["display_name"].lower()
-            or needle in (r["description"] or "").lower()
-            or needle in (r["language"] or "").lower()
-        ]
+    rows = _filter_and_sort_voices(
+        rows,
+        q=q,
+        tag=tag,
+        language=language,
+        gender=gender,
+        only_enabled=only_enabled,
+        enabled=enabled,
+        shared=shared,
+        sort=sort,
+        order=order,
+    )
 
     discovered = voice_registry().voices(provider_id=provider_id)
     if guest:
         discovered = [v for v in discovered if _guest_can_see_voice(guest, v)]
-    from .voices import tag_suggestions
+    languages = sorted({v.language.strip() for v in discovered if v.language.strip()}, key=str.casefold)
 
     return {
         "voices": rows,
@@ -3429,7 +3589,9 @@ def list_voices(
         "summary": voice_registry().summary() if not guest else {"discovered": len(discovered), "enabled": sum(1 for v in discovered if voice_registry().is_enabled(v))},
         # The editor prints the limits the server enforces, from the same constants.
         "tag_limits": _voice_tag_limits(),
+        "description_max_length": DESCRIPTION_MAX_LENGTH,
         "tag_suggestions": tag_suggestions(discovered),
+        "languages": languages,
         "providers": [
             {"id": d.id, "name": d.display_name, "kind": d.kind}
             for d in registry.definitions()
@@ -3574,6 +3736,8 @@ def voice_reference(voice_id: str) -> dict[str, Any]:
         "voice_id": voice.id,
         "display_name": voice.display_name,
         "language": voice.language,
+        "gender": voice.gender,
+        "description": voice.description,
         "clip": {
             "present": True,
             "duration_seconds": duration,
@@ -3794,34 +3958,36 @@ def add_voices(payload: dict[str, Any]) -> Any:
 
 @router.post("/api/voices/settings", dependencies=[Depends(require_admin)])
 def set_voice_settings(payload: dict[str, Any]) -> Any:
-    """A voice's language label, reference transcript and free-form tags.
+    """A voice's language label, reference transcript, description, gender and free-form tags.
 
-    `{voice_id, language?, include?, transcript?, gender?, tags?}`; an absent field is
-    left alone. Transcript off is for a recording the transcriber cannot understand:
+    `{voice_id, language?, include?, transcript?, gender?, description?, tags?}`; an absent field
+    is left alone. Transcript off is for a recording the transcriber cannot understand:
     its words are never sent and it is never transcribed again. On needs words — the
     `transcript` typed here, one already saved, or timed segments.
 
     **Tags replace the whole list**, so the editor sends the row's complete set and a
     removed tag is really removed. They are cleaned by the same code every reader
     uses (trimmed, de-duplicated case-insensitively, bounded), and a refusal names
-    the limit rather than storing half of what was typed. A local voice's tags live
-    with its catalogue entry and folder; a provider voice's live in the voice
-    registry's state, keyed by the provider's own id, so a discovery refresh cannot
-    erase them.
+    the limit rather than storing half of what was typed. A local voice's metadata lives
+    with its catalogue entry and folder; a provider voice's tags and description overrides
+    live in the voice registry's state, keyed by the provider's own id, so a discovery
+    refresh cannot erase them.
     """
     from . import voice_import
-    from .voices import SOURCE_LOCAL, clean_tags
+    from .voices import SOURCE_LOCAL, clean_description, clean_tags
 
     voice_id = str(payload.get("voice_id") or "").strip()
     include = payload.get("include")
     transcript = payload.get("transcript")
     language = payload.get("language")
     gender = payload.get("gender")
+    description = payload.get("description")
     tags = payload.get("tags")
     if tags is not None and not isinstance(tags, list):
         return _error(422, "'tags' must be a list of short strings.")
     try:
         cleaned_tags = None if tags is None else list(clean_tags(tags))
+        cleaned_description = None if description is None else clean_description(description)
     except ValueError as exc:
         return _error(422, str(exc))
     if (not voice_id or (include is not None and not isinstance(include, bool))
@@ -3829,22 +3995,29 @@ def set_voice_settings(payload: dict[str, Any]) -> Any:
             or (language is not None and not isinstance(language, str))
             or (gender is not None and not isinstance(gender, str))):
         return _error(422, "expected {'voice_id': str, 'language'?: str, 'include'?: bool, "
-                           "'transcript'?: str, 'gender'?: 'm'|'f'|'n', 'tags'?: [str]}")
+                           "'transcript'?: str, 'gender'?: 'm'|'f'|'n', 'description'?: str, "
+                           "'tags'?: [str]}")
     try:
         if "::" not in voice_id or voice_id.startswith("studio-hub-local::"):
             return voice_import.update_voice(voice_id, language=language, include=include,
                                              transcript=transcript, gender=gender,
-                                             tags=cleaned_tags)
+                                             tags=cleaned_tags, description=cleaned_description)
         voice = voice_registry().find(voice_id)
         if voice is None:
             raise KeyError(voice_id)
         if voice.source == SOURCE_LOCAL:
             return voice_import.update_voice(voice_id, language=language, include=include,
                                              transcript=transcript, gender=gender,
-                                             tags=cleaned_tags)
-        if cleaned_tags is None:
-            return _error(422, "Only tags can be set on a voice from a provider.")
-        return voice_registry().set_tags(voice_id, cleaned_tags)
+                                             tags=cleaned_tags, description=cleaned_description)
+        if (any(v is not None for v in (include, transcript, language, gender))
+                or (cleaned_tags is None and cleaned_description is None)):
+            return _error(422, "Only tags and description can be set on a voice from a provider.")
+        result: dict[str, Any] = {"id": voice_id}
+        if cleaned_tags is not None:
+            result.update(voice_registry().set_tags(voice_id, cleaned_tags))
+        if cleaned_description is not None:
+            result.update(voice_registry().set_description(voice_id, cleaned_description))
+        return result
     except KeyError:
         return _error(404, f"no voice {voice_id!r} on this Mac")
     except ValueError as exc:
