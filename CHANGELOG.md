@@ -10,6 +10,13 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.320 — 2026-12-04
+
+- **Voice Library descriptions, sorting, and multi-filtering across API, Web Admin UI, and macOS menubar app.** Local voices now persist trimmed `description` metadata in `voices.json` and per-voice `metadata.json` (and provider voices support description overrides in `voices_state.json`), with inline Web Console editing and an **Edit Details…** sheet in the native Voices window covering description, gender, language, tags, and transcript.
+- **Filter and sort across every Voices surface.** `/admin/api/voices`, the Web Admin UI, and the native `Voices` table now filter by tag, language, gender, enabled state, fleet sharing (`shared`/`private`), and tag/metadata search, and support sorting by name, newest/import date, language, provider/source, enabled state, and sample duration (including clickable column headers in the menubar app).
+
+---
+
 ## 0.2.319 — 2026-12-04
 
 - **Live Flow video controls and unified extension readiness.** Video workers report supported resolutions, output counts, and dynamic 3–15s durations cleanly, while unified `kind=all` worker inventories are preserved on claim with autopair dispatch enabled by default.
