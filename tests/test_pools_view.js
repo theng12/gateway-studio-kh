@@ -81,7 +81,7 @@ function wirePoolsContext(fetchImpl, nodes) {
   context.fetch = fetchImpl;
   context.adminHeaders = extra => ({ ...extra, Authorization: 'Bearer test-token' });
   context.showTokenPrompt = () => {};
-  const first = source.indexOf('async function api(path, opts)');
+  const first = source.indexOf('function isAuthPromptRequired(');
   const last = source.indexOf('// Contents cannot go through', first);
   vm.runInContext(source.slice(first, last), context);
   return context;

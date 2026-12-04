@@ -109,7 +109,7 @@ globalThis.uiPrompt = async (t, v) => (typeof prompt === 'function' ? prompt(t, 
     '15 of 34 on', '458 offered · 4 withheld', '2 h 0 min']) {
     assert.match(facts, new RegExp(wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
-  assert.match(nodes.get('settings-status').innerHTML, /Gateway 0\.2\.255 on 1301 · Studio Hub running/);
+  assert.match(nodes.get('settings-status').innerHTML, /Gateway(?: Studio KH)? 0\.2\.255 on 1301 · (?:Studio Hub|Hub Studio KH) running/);
 
   const failing = vm.createContext({
     document: { getElementById: id => nodes.get(id) || null },

@@ -74,7 +74,7 @@ globalThis.uiPrompt = async (t, v) => (typeof prompt === 'function' ? prompt(t, 
 
   vm.runInContext([
     'let pendingCreateAttempt = null;',
-    section('async function api(path, opts)', '// Contents cannot go through'),
+    section('function isAuthPromptRequired(', '// Contents cannot go through'),
     section('function createRequiredProblem()', 'function updateCreateGate()'),
     section('async function submitCreate(btn)', 'function pollCreate(id)'),
     section('async function keepArtifact(jobId, assetId, btn)', 'function renderCreateResult(job)'),
@@ -88,7 +88,8 @@ test('API errors show server messages and validation fields without exposing rej
     [{ detail: [{ loc: ['body', 'members', 0], msg: 'Member does not resolve', input: 'secret-token', ctx: { secret: 'private-context' } },
       { loc: ['body', 'name'], msg: 'Field required' }] }, 422, 'members.0: Member does not resolve; name: Field required'],
     [{ detail: { message: 'Provider is unavailable', input: 'secret-token' } }, 503, 'Provider is unavailable'],
-    [{ detail: { msg: 'Please supply the key', input: 'secret-token' } }, 403, 'Please supply the key'],
+    [{ detail: { msg: 'Invalid API key.', input: 'secret-token' } }, 403, 'Invalid API key.'],
+    [{ detail: { msg: 'Action scoped to local app' } }, 403, 'Action scoped to local app'],
     [{ detail: { message: 'Gateway key required' } }, 401, 'Gateway key required'],
     [{ detail: { unexpected: 'secret-token' } }, 500, 'HTTP 500'],
     [{ detail: [{ loc: ['body'], input: 'secret-token' }] }, 422, 'HTTP 422'],
@@ -104,7 +105,8 @@ test('API errors show server messages and validation fields without exposing rej
       assert.equal(error.ambiguous, status >= 500);
       return true;
     });
-    assert.deepEqual(prompts, status === 401 || status === 403 ? [expected] : []);
+    const expectsPrompt = status === 401 || (status === 403 && expected === 'Invalid API key.');
+    assert.deepEqual(prompts, expectsPrompt ? [expected] : []);
   }
 });
 
@@ -173,7 +175,7 @@ globalThis.uiPrompt = async (t, v) => (typeof prompt === 'function' ? prompt(t, 
     'const state = { providers: [], open: {}, models: {} };',
     'const esc = s => String(s ?? "");',
     'const ago = () => "never";',
-    section('async function api(path, opts)', '// Contents cannot go through'),
+    section('function isAuthPromptRequired(', '// Contents cannot go through'),
     section('function captureProviderDrafts()', 'async function loadProviders()'),
     section('async function loadProviders()', 'async function openInBrowserFilter'),
     section('function renderProviders', 'function providerModelList'),

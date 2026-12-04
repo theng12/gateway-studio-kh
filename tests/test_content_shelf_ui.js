@@ -785,7 +785,7 @@ test('a retired pack can be asked for Story removal, and the request withdrawn l
   await h.context.loadContentShelf();
   const html = h.node('shelf-releases').innerHTML;
   assert.match(html, /data-pack-action="remove-from-installs"/);
-  assert.match(html, /Also remove from Story apps<\/button>/);
+  assert.match(html, /Also remove from Story(?: Studio KH)? apps<\/button>/);
   assert.doesNotMatch(html, /data-pack-action="keep-in-installs"/);
 
   await h.context.setPackRemoveFromInstalls('release.retired', true);
@@ -801,7 +801,7 @@ test('a retired pack can be asked for Story removal, and the request withdrawn l
   await h2.context.loadContentShelf();
   const flaggedHtml = h2.node('shelf-releases').innerHTML;
   assert.match(flaggedHtml, /data-pack-action="keep-in-installs"/);
-  assert.match(flaggedHtml, /Keep on Story apps<\/button>/);
+  assert.match(flaggedHtml, /Keep on Story(?: Studio KH)? apps<\/button>/);
   await h2.context.setPackRemoveFromInstalls('release.retired', false);
   const clearCall = calls.filter(([p]) => p === '/content-shelf/remove-from-installs').pop();
   assert.deepEqual(clearCall[2], {release_id: 'release.retired', enabled: false});
@@ -822,14 +822,14 @@ test('the shelf says what each Story Mac reported, and never draws silence as a 
 
   // No Mac has checked in: unknown, not removed.
   const none = await render({...base, remove_report: null});
-  assert.match(none, /Removal requested .* no Story Mac has checked in yet/);
+  assert.match(none, /Removal requested .* no Story(?: Studio KH)? Mac has checked in yet/);
 
   // Macs have checked in, none has reported since the ask.
   const silent = await render({...base, remove_report: {
     pack_id: 'com.fixture.r', asked_at: 1793500000, total_instances: 2, reported_count: 0,
     removed_count: 0, removed: [], kept_in_use: [], failed: [], not_reported: ['mac-a', 'mac-b'],
   }});
-  assert.match(silent, /not reported yet by any of 2 Story Macs/);
+  assert.match(silent, /not reported yet by any of 2 Story(?: Studio KH)? Macs/);
   assert.doesNotMatch(silent, /removed on/);
 
   // A mixed report: the owner's own sentence shape.
@@ -841,7 +841,7 @@ test('the shelf says what each Story Mac reported, and never draws silence as a 
     failed: [{machine: 'mac-c', outcome: 'failed', detail: 'the pack was in use'}],
     not_reported: ['mac-d'],
   }});
-  assert.match(mixed, /removed on 1 of 4 Story Macs/);
+  assert.match(mixed, /removed on 1 of 4 Story(?: Studio KH)? Macs/);
   assert.match(mixed, /kept on macmini-angkor: used by channel Night Falls/);
   assert.match(mixed, /failed on mac-c: the pack was in use/);
   assert.match(mixed, /not reported yet: mac-d/);

@@ -35,6 +35,7 @@ function page({ inApp = true, answers = [], confirmValue = true } = {}) {
   const scope = [];
   const context = {
     esc, IN_APP: inApp, Date, JSON, Math,
+    state: { providers: [] },
     location: { origin: 'http://127.0.0.1:8787' },
     confirm: () => confirmValue,
     document: {
@@ -42,6 +43,7 @@ function page({ inApp = true, answers = [], confirmValue = true } = {}) {
       querySelectorAll: selector => selector === '[data-ew-scope]:checked' ? scope : [],
     },
     api: async (p, opts = {}) => {
+      if (p.startsWith('/providers')) return { providers: [] };
       calls.push([p, opts.method || 'GET', opts.body]);
       const next = answers.shift();
       if (next instanceof Error) throw next;
@@ -265,7 +267,7 @@ test('pairing offers the backed kinds and keeps video as the default', async () 
   nodes['ew-kind'].value = 'audio';
   await context.ewPair(el());
   assert.deepEqual(calls[2][2], JSON.stringify({ worker_id: 'w', kind: 'audio' }));
-  assert.match(nodes['ew-token-label'].textContent, /into the extension/);
+  assert.match(nodes['ew-token-label'].textContent, /into Relay Studio KH/);
 });
 
 test('a manager mint posts the exact ticked scope and shows its token once', async () => {
@@ -331,10 +333,10 @@ test('every card carries Test, and the pairing hint names the address and the on
   const app = page({ answers: [{ enabled: false, workers: [] }] });
   assert.ok(app.context.ewCard(WORKER).includes('data-ew-test="chrome-&lt;a&gt;"'), 'no Test action on the card');
   assert.ok(source.includes('id="ew-base"'), 'the pairing hint has no address slot');
-  assert.ok(source.includes('paste the token and this address'), 'the pairing hint is missing');
+  assert.ok(source.includes('copy it into Relay Studio KH'), 'the pairing hint is missing');
   assert.ok(source.includes('the extension fills it in by itself on its first'),
     'the worker id needs no copying is said');
-  assert.ok(source.includes('Pair shows a token <b>once</b>'), 'the one-time token is not said before pairing');
+  assert.ok(source.includes('private worker-token file'), 'the pairing token storage hint is missing');
   await app.context.loadExtensionWorkers();
   assert.equal(app.nodes['ew-base'].textContent, 'http://127.0.0.1:8787',
     'the hint shows the address the extension must point at');

@@ -117,7 +117,7 @@ test('one status line says what is down, why, and offers the place that acts', (
   vm.runInContext('renderProviderStatus()', ctx);
   const down = get('provider-status').innerHTML;
   assert.equal(get('provider-status').hidden, false);
-  assert.match(down, /Studio Hub is not running — did not answer within 2 s/);
+  assert.match(down, /(?:Studio Hub|Hub Studio KH) is not running — did not answer within 2 s/);
   assert.match(down, /8 local runners are managed on the Fleet page/);
   assert.match(down, /Open Fleet/);
   assert.equal((down.match(/Open Fleet/g) || []).length, 1, 'one action, not two');
@@ -125,7 +125,7 @@ test('one status line says what is down, why, and offers the place that acts', (
   vm.runInContext('state.hub = {running: true, base_url: "http://127.0.0.1:47873"}; state.localRunners = 1', ctx);
   vm.runInContext('renderProviderStatus()', ctx);
   const up = get('provider-status').innerHTML;
-  assert.match(up, /Studio Hub running\./);
+  assert.match(up, /(?:Studio Hub|Hub Studio KH) running\./);
   assert.doesNotMatch(up, /127\.0\.0\.1/, 'no endpoint on the surface');
   assert.doesNotMatch(up, /not running/);
 });

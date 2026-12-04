@@ -28,7 +28,7 @@ class EnvSwitch(unittest.TestCase):
 class SettingsControl(unittest.TestCase):
     def test_settings_has_the_control_and_says_where_it_lives(self):
         self.assertIn('section("Browser workers"', SETTINGS)
-        self.assertIn('checkboxWithTitle: "Allow browser workers (Chrome extension)"', SETTINGS)
+        self.assertIn('checkboxWithTitle: "Allow browser workers (Relay Studio KH)"', SETTINGS)
         self.assertIn("@objc private func toggleExtensionWorkers", SETTINGS)
         self.assertIn("EnvFile.setExtensionWorkersEnabled(wanted)", SETTINGS)
         self.assertIn("takes effect at once", SETTINGS, "the no-restart fact is what a person needs")
@@ -49,9 +49,9 @@ class ConsoleHints(unittest.TestCase):
 
     def test_pairing_hints_say_once_the_address_and_what_working_looks_like(self):
         self.assertIn('id="ew-base"', CONSOLE)
-        self.assertIn("paste the token and this address", CONSOLE)
+        self.assertIn("copy it into Relay Studio KH", CONSOLE)
         self.assertIn("the extension fills it in by itself on its first", CONSOLE)
-        self.assertIn("Pair shows a token <b>once</b>", CONSOLE)
+        self.assertIn("private worker-token file", CONSOLE)
         self.assertIn("reads <b>online</b> with the", CONSOLE)
         self.assertIn("time it last checked in", CONSOLE)
 
