@@ -589,3 +589,35 @@ class FreeAndConnectionStateTests(AccountWorkersTests):
         answer = self.claim(self.quote(job, value=0, accountId="flow_signed_in"))
         self.assertEqual(answer.status_code, 200, answer.text)
         self.assertEqual(answer.json()["accountBinding"]["accountId"], "flow_signed_in")
+
+    def test_operator_reconcile_clears_held_account_and_allows_claim(self):
+        self.ready()
+        held_job = ew.broker.offer("video", {"prompt": "uncertain scene"})
+        self.assertEqual(self.claim(self.quote(held_job)).status_code, 200)
+        runtime.store.fail(
+            held_job.gateway_job_id,
+            code="PROVIDER_SUBMISSION_UNCERTAIN",
+            detail="Failed to fetch",
+            retryable=False,
+            recovery_state="unknown_outcome",
+        )
+        fail = self.client.post(
+            f"/api/workers/jobs/{held_job.job_id}/fail",
+            headers=self.auth(),
+            json={"account": {**self.last_account, "observedAt": iso()}, "error": "Failed to fetch", "ambiguous": True},
+        )
+        self.assertEqual(fail.status_code, 200, fail.text)
+        self.assertEqual(self.status()["workers"][0]["connectionState"], "needs_review")
+
+        next_job = ew.broker.offer("video", {"prompt": "next scene"})
+        self.assertEqual(self.claim(self.quote(next_job)).status_code, 409)
+
+        reconcile = self.local.post(
+            "/admin/api/extension-workers/accounts/reconcile",
+            json={"provider": "flow", "account_id": "fixture-account", "outcome": "failed"},
+        )
+        self.assertEqual(reconcile.status_code, 200, reconcile.text)
+        self.assertEqual(reconcile.json()["reconciled"], 1)
+        self.assertEqual(self.status()["workers"][0]["held_jobs"], [])
+        self.assertEqual(self.status()["workers"][0]["connectionState"], "connected")
+        self.assertEqual(self.claim(self.quote(next_job)).status_code, 200)

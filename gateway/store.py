@@ -1936,6 +1936,18 @@ class JobStore:
                         "WHERE provider = ? AND account_id = ? AND state = 'held'",
                         (outcome, ts, ts, ts, provider, account_id),
                     )
+                    job_ids = [(ts, item["job_id"], RECOVERY_UNKNOWN) for item in settled]
+                    self._conn.executemany(
+                        "UPDATE jobs SET recovery_state = NULL, recovery_detail = NULL, updated_at = ? "
+                        "WHERE id = ? AND recovery_state = ?",
+                        job_ids,
+                    )
+                    closed_ids = [(UNKNOWN_OUTCOME_CODE, ts, item["job_id"], HOLD_CLOSED) for item in settled]
+                    self._conn.executemany(
+                        "UPDATE jobs SET error_code = ?, recovery_state = NULL, recovery_detail = NULL, "
+                        "updated_at = ? WHERE id = ? AND error_code = ?",
+                        closed_ids,
+                    )
                 self._conn.commit()
                 return settled
             except BaseException:
