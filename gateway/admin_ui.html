@@ -5382,15 +5382,21 @@ async function ewTest(btn) {
     const w = (data.workers || []).find(x => x.worker_id === workerId);
     if (!w) { say(`Unknown worker id — the Gateway does not list ${workerId}. Pair it here, or check the name Relay Studio KH uses.`); return; }
     if (!w.has_live_token) { say(`Token refused — this worker's token was revoked or replaced. Pair it again for a new one.`); return; }
+    const dispatchPaused = !!(w.control && w.control.dispatchEnabled === false);
     if (w.online === true) {
-      say(`Connected — ${workerId} answered ${ewAgo(w.last_seen_at)}${w.current_job ? ` and is working on ${w.current_job.jobId}` : ' and is claiming work now'}.`);
+      if (dispatchPaused && !w.current_job) {
+        say(`Connected (dispatch paused) — ${workerId} answered ${ewAgo(w.last_seen_at)}, but dispatch is off so it will not claim jobs until you click Enable dispatch.`);
+        return;
+      }
+      say(`Connected — ${workerId} answered ${ewAgo(w.last_seen_at)}${w.current_job ? ` and is working on ${w.current_job.jobId}` : ' and is claiming work now'}${dispatchPaused ? ' (dispatch paused for new jobs)' : ''}.`);
       return;
     }
     if (w.last_seen_at == null) {
       say(`${workerId} is paired but has never contacted this Gateway. In Relay Studio KH’s Gateway settings, check the address and paste the token again.`);
       return;
     }
-    say(`${workerId} is paired but silent — last checked in ${ewAgo(w.last_seen_at)}, and it should check in about every ${data.online_seconds || 90} s. Check that Chrome is open, Relay Studio KH is on, and its Gateway address points here.`);
+    const pausedNote = dispatchPaused ? ' Dispatch is also paused.' : '';
+    say(`${workerId} is paired but silent — last checked in ${ewAgo(w.last_seen_at)}, and it should check in about every ${data.online_seconds || 90} s.${pausedNote} Check that Chrome is open, Relay Studio KH is on, and its Gateway address points here.`);
   } catch (e) {
     say(`Gateway unreachable — ${e.message}. Check the Gateway is running, then try again.`);
   } finally {

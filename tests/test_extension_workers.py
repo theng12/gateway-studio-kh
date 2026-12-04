@@ -521,7 +521,7 @@ class CapabilityTests(_Base):
         definition = PROVIDERS_BY_ID["story-studio-video"]
         self.assertFalse(definition.default_enabled)
         self.assertEqual({m["id"] for m in definition.static_models}, {r.model_id for r in _FLOW})
-        self.assertEqual(len(_FLOW), 4)
+        self.assertEqual(len(_FLOW), 5)
 
     def test_what_the_record_does_not_publish_is_refused_before_offering(self):
         ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)

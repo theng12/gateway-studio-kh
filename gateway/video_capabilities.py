@@ -216,13 +216,14 @@ def _extension_records() -> tuple[VideoCapability, ...]:
             provider_id=EXTENSION_PROVIDER_ID,
             model_id=model["key"],
             modes=("text-to-video",) if model["mode"] == "text" else ("reference-to-video",),
-            aspect_ratios=tuple(data["aspect_ratios"]),
-            output_counts=(1,),  # Existing single-request path; no multi-output binding is captured.
+            aspect_ratios=tuple(model.get("aspect_ratios") or data["aspect_ratios"]),
+            resolutions=tuple(model.get("resolutions") or ()),
+            output_counts=tuple(model.get("output_counts") or (1,)),  # Existing single-request path unless model states counts.
             duration_min=int(model["duration_seconds"]),
             duration_max=int(model["duration_seconds"]),
             duration_default=int(model["duration_seconds"]),
             reference_field=None if model["mode"] == "text" else "referenceImages",
-            max_reference_images=0 if model["mode"] == "text" else int(data["max_reference_images"]),
+            max_reference_images=0 if model["mode"] == "text" else int(model.get("max_reference_images") or data["max_reference_images"]),
             reference_kinds=() if model["mode"] == "text" else ("image",),
             source=CURATED,
             source_date=data["source_date"],

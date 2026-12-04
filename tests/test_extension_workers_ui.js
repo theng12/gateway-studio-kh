@@ -308,10 +308,14 @@ test('an unknown manager outcome says so and shows no token', async () => {
 test('Test connection says online, working, or paired-but-silent in plain words', async () => {
   const silent = { ...WORKER, online: false, last_seen_at: Date.now() / 1000 - 600 };
   const never = { ...WORKER, online: false, last_seen_at: null };
+  const paused = { ...WORKER, control: { dispatchEnabled: false } };
+  const silentPaused = { ...silent, control: { dispatchEnabled: false } };
   const cases = [
     [{ ...WORKER, current_job: { jobId: 'job_7', phase: 'generating' } }, /Connected — .*answered .*working on job_7/],
     [WORKER, /Connected — .*answered .*claiming work now/],
+    [paused, /Connected \(dispatch paused\) — .*answered .*dispatch is off/],
     [silent, /paired but silent — last checked in .*Check that Chrome is open/],
+    [silentPaused, /paired but silent — .*Dispatch is also paused\./],
     [never, /never contacted this Gateway.*check the address and paste the token again/],
     [{ ...WORKER, has_live_token: false }, /Token refused — .*revoked or replaced/],
   ];

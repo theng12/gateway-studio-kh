@@ -65,8 +65,8 @@ class VideoControlsTests(_Base):
 
     def test_uncaptured_resolutions_and_output_counts_refuse(self):
         # A record with no published resolutions no longer refuses every value — the worker's own
-        # captured key is the authority (row 20261203-2). An empty value is still refused here.
-        for params in ({"resolution": ""}, {"aspectRatio": "9:16"}, {"aspect_ratio": None},
+        # captured key is the authority (row 20261203-2). Unknown/empty values still refuse.
+        for params in ({"resolution": ""}, {"resolution": "1080p"}, {"aspectRatio": "9:16"}, {"aspect_ratio": None},
                        {"output_count": 2}, {"outputCount": 0}, {"n": -1},
                        {"output_count": 1.5}, {"outputCount": True}, {"n": None}):
             with self.subTest(params=params), self.assertRaises(BackendError) as caught:
@@ -88,10 +88,13 @@ class VideoControlsTests(_Base):
         self.assertEqual(row["output_counts"], [1])
         self.assertEqual(row["support_status"], "bounded")
         self.assertEqual(row["aspect_ratios"], ["16:9"])
-        self.assertEqual(row["resolutions"], [])
-        self.assertEqual(row["resolution_status"], "update_required")
+        self.assertEqual(row["resolutions"], ["360p", "720p"])
+        self.assertEqual(row["resolution_status"], "supported")
         self.assertEqual(row["pricing_status"], "unknown")
-        self.assertEqual(row["variants"], [])
+        self.assertEqual(
+            [v["resolution"] for v in row["variants"]],
+            ["360p", "720p"],
+        )
 
     def test_newly_listed_model_remains_visible_without_invented_mapping(self):
         definition = PROVIDERS_BY_ID["story-studio-video"]

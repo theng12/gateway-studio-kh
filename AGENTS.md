@@ -111,9 +111,9 @@ Ponytail/Graphify apply here and to delegated workers.
   answers 204, and a manager's `/api/workers/manager/control {worker_ids, dispatchEnabled: true}`
   (or the app's Browser workers pane) is what arms it.
 - **Providers ship off.** `story-studio-video`, `story-studio-image` and `story-studio-audio` are
-  `default_enabled=False`; their models come from `gateway/extension_*_models.json`, copied by
-  script from Relay's catalogue (never hand-edit; re-copy and update `source_sha256`). Enabling the
-  provider is not enough — the model must be switched on in Models too, or Create offers nothing.
+  `default_enabled=False`; their models come from `gateway/extension_*_models.json` as the offline
+  fallback and from the live worker's reported inventory once connected. Curated models for
+  browser-extension providers enable automatically when the provider is switched on.
 - **Automatic pairing is one narrow door.** Settings → Local apps → "Allow local apps to pair
   automatically" (on by default) writes `~/.kh/gateway-endpoint.json` (0600, rewritten on launch)
   with `{url, machineId, pairingToken, schema}` and never the gateway key. The pairing token can

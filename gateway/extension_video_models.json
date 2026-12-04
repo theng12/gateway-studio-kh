@@ -1,8 +1,8 @@
 {
   "_note": "Copied by script from Relay's tested Flow catalogue; never hand-edited. Re-copy when Relay's catalogue changes.",
-  "source": "chrome-extensions/story-studio-video-generator/src/lib/video-models.js FALLBACK_VIDEO_MODELS",
-  "source_sha256": "d215b19dcdf47f25888411f7eb0e2b9c278b38b5d2a9f4878205e6cda3ebd78f",
-  "source_date": "2026-11-09",
+  "source": "story-studio-extension/src/lib/catalog.js VIDEO_MODELS",
+  "source_sha256": "3114b4fc9a058041dd4cff3b4a6d4e6c23a4bb350c3c1ca1075953d213989f17",
+  "source_date": "2026-12-04",
   "aspect_ratios": [
     "16:9"
   ],
@@ -12,25 +12,60 @@
       "key": "macaron_cookie_t2v_4s",
       "label": "Omni 1.2 Flash - 4 seconds",
       "mode": "text",
-      "duration_seconds": 4
+      "duration_seconds": 4,
+      "resolutions": [
+        "360p",
+        "720p"
+      ]
     },
     {
       "key": "abra_t2v_8s",
       "label": "Omni Flash - 8 seconds",
       "mode": "text",
-      "duration_seconds": 8
+      "duration_seconds": 8,
+      "resolutions": [
+        "360p",
+        "720p"
+      ]
     },
     {
       "key": "macaron_cookie_r2v_3s",
       "label": "Omni 1.2 Flash - 3 seconds",
       "mode": "image",
-      "duration_seconds": 3
+      "duration_seconds": 3,
+      "resolutions": [
+        "360p",
+        "720p"
+      ]
     },
     {
       "key": "abra_r2v_10s",
       "label": "Omni Flash - 10 seconds",
       "mode": "image",
-      "duration_seconds": 10
+      "duration_seconds": 10,
+      "resolutions": [
+        "360p",
+        "720p"
+      ]
+    },
+    {
+      "key": "veo_3_1_t2v_lite",
+      "label": "Veo 3.1 - Lite",
+      "mode": "text",
+      "duration_seconds": 8,
+      "aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "resolutions": [
+        "720p"
+      ],
+      "output_counts": [
+        1,
+        2,
+        3,
+        4
+      ]
     }
   ]
 }
