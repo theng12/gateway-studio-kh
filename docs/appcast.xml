@@ -11,6 +11,17 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.319</title>
+      <pubDate>Fri, 04 Dec 2026 09:31:33 +0000</pubDate>
+      <sparkle:version>0.2.319</sparkle:version>
+      <sparkle:shortVersionString>0.2.319</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Live Flow video controls and unified extension readiness.** Video workers report supported resolutions, output counts, and dynamic 3–15s durations cleanly, while unified `kind=all` worker inventories are preserved on claim with autopair dispatch enabled by default.
+- **Operator hold reconcile endpoint (`POST /admin/api/extension-workers/accounts/reconcile`).** Clears stuck `ACCOUNT_HELD` / `RECOVERY_UNKNOWN` account holds safely after verifying live Flow credit outcomes.
+- **Gateway KH Console and menubar standardization.** Consistent Gateway KH product branding, dynamic BrowserPasswordSettings port handling, and Guests / Run test / Fleet Trash & readiness views.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.319/62176b70a4c6-Gateway.Studio.KH-0.2.319-0bbcd1aa-202612040928.dmg" length="67480217" type="application/octet-stream" sparkle:edSignature="DBbXyBgiESwFW11MrnnTtMAGOz+m+I/sVp6jHsshfjdC8eEPtkQVi8vaEWvxNhC3KN7uRm5Guoevn2rptpKMAA==" />
+    </item>
+    <item>
       <title>Version 0.2.318</title>
       <pubDate>Thu, 03 Dec 2026 09:37:48 +0000</pubDate>
       <sparkle:version>0.2.318</sparkle:version>
