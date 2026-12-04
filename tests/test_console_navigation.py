@@ -60,3 +60,21 @@ class ConsoleNavigationWired(unittest.TestCase):
         self.assertIn("FleetTrash.show(machines[index], done:", app)
         # ...and it reads a real fleet rather than the retired native page's last snapshot.
         self.assertIn('GatewayAPI.get("/admin/api/fleet"', app)
+
+    def test_sidebar_includes_guests_and_run_test_and_in_page_fleet_trash(self) -> None:
+        window = (MENUBAR / "MainWindow.swift").read_text()
+        self.assertIn('viewName: "developer-tests"', window)
+        self.assertIn('viewName: "guests"', window)
+        self.assertIn('("Run test", "")', window)
+        self.assertIn('("Guests", "")', window)
+        self.assertIn("WKScriptMessageHandler", window)
+        self.assertIn("openFleetTrash", window)
+
+    def test_browser_password_copy_uses_dynamic_port_and_distinguishes_api_key(self) -> None:
+        settings = (MENUBAR / "BrowserPasswordSettings.swift").read_text()
+        self.assertNotIn(":8787", settings)
+        self.assertIn("GatewayController.shared.port", settings)
+        self.assertNotIn("The gateway API key also works there.", settings)
+        self.assertNotIn("Browsers sign in with the gateway API key.", settings)
+        self.assertNotIn("can sign in again only with the gateway API key", settings)
+        self.assertIn("/admin/login", settings)

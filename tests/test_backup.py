@@ -433,6 +433,13 @@ class HubVoicesSkippedNote(unittest.TestCase):
         self.assertIn("Studio Hub voices are not in this backup", panel)
         self.assertIn("Hub voices", (root / "docs/backup-restore.md").read_text())
 
+    def test_native_panel_displays_nightly_settings_backup_status(self) -> None:
+        panel = (Path(__file__).resolve().parents[1] / "menubar/BackupPanel.swift").read_text()
+        self.assertIn('GatewayAPI.get("/admin/api/backup/nightly")', panel)
+        self.assertIn('PageKit.formRow("Nightly settings", nightlyStatusLabel)', panel)
+        self.assertIn('payload["last_failure"]', panel)
+        self.assertIn('payload["last_success"]', panel)
+
 
 if __name__ == "__main__":
     unittest.main()

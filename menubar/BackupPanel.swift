@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 final class BackupPanel: NSObject {
     private var contentsLabel: NSTextField!
     private var lastLabel: NSTextField!
+    private var nightlyStatusLabel: NSTextField!
     private var statusLabel: NSTextField!
     private var nightlyCheck: NSButton!
     private var fleetCheck: NSButton!
@@ -24,6 +25,7 @@ final class BackupPanel: NSObject {
     func rows() -> [NSView] {
         contentsLabel = PageKit.label("Reading…", .secondary, colour: .secondaryLabelColor, wrapping: true)
         lastLabel = PageKit.label("—", .secondary, colour: .secondaryLabelColor, wrapping: true)
+        nightlyStatusLabel = PageKit.label("Reading…", .secondary, colour: .secondaryLabelColor, wrapping: true)
         statusLabel = PageKit.label("", .secondary, colour: .secondaryLabelColor, wrapping: true)
         var placeRows: [NSView] = []
         for place in Self.places {
@@ -73,6 +75,7 @@ final class BackupPanel: NSObject {
                 ]),
             ] as [NSView]),
             PageKit.formRow("Last backup", lastLabel),
+            PageKit.formRow("Nightly settings", nightlyStatusLabel),
             PageKit.row([
                 backUpButton,
                 PageKit.button("Import / Restore…", target: self, action: #selector(importBackup), regular: true),
@@ -87,6 +90,20 @@ final class BackupPanel: NSObject {
             case .success(let payload): self?.show(payload)
             case .failure(let error):
                 self?.contentsLabel?.stringValue = "Could not read the backup settings — \(error.localizedDescription)"
+            }
+        }
+        reloadNightly()
+    }
+
+    private func reloadNightly() {
+        GatewayAPI.get("/admin/api/backup/nightly") { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let payload): self.showNightly(payload)
+            case .failure(let error):
+                self.nightlyStatusLabel?.textColor = Health.bad.text
+                self.nightlyStatusLabel?.stringValue =
+                    "Could not read nightly settings backup status — \(error.localizedDescription)"
             }
         }
     }
@@ -171,6 +188,39 @@ final class BackupPanel: NSObject {
         }
     }
 
+    private func showNightly(_ payload: [String: Any]) {
+        let enabled = payload["enabled"] as? Bool ?? false
+        var lines = [enabled
+            ? "Secret-free settings copy: On (kept for 14 days)."
+            : "Secret-free settings copy: Off."]
+        if let latest = payload["latest"] as? [String: Any] {
+            let name = latest["name"] as? String ?? "—"
+            lines.append("Latest archive: \(name) (\(Self.size(latest["bytes"])))")
+        } else if enabled {
+            lines.append("No nightly settings archive saved yet.")
+        }
+        let ok = payload["last_success"] as? [String: Any]
+        let okAt = ok?["at"] as? Double
+        if let ok, let when = Self.when(ok["at"]) {
+            lines.append("Last succeeded: \(when)")
+        }
+        let fail = payload["last_failure"] as? [String: Any]
+        let failAt = fail?["at"] as? Double
+        if let fail {
+            let when = Self.when(fail["at"]) ?? "—"
+            let reason = fail["reason"] as? String ?? "unknown error"
+            lines.append("Last failure (\(when)): \(reason)")
+        }
+        let archiveError = payload["archive_error"] as? String
+        if let archiveError, !archiveError.isEmpty {
+            lines.append("Archive check failed: \(archiveError)")
+        }
+        let activeFailure = (archiveError?.isEmpty == false)
+            || (fail != nil && (failAt ?? 0) >= (okAt ?? 0))
+        nightlyStatusLabel?.textColor = activeFailure ? Health.bad.text : .secondaryLabelColor
+        nightlyStatusLabel?.stringValue = lines.joined(separator: "\n")
+    }
+
     // MARK: Actions
 
     @objc private func saveSettings() {
@@ -185,6 +235,7 @@ final class BackupPanel: NSObject {
             case .success(let payload):
                 self?.statusLabel.stringValue = "Saved."
                 self?.show(payload)
+                self?.reloadNightly()
             case .failure(let error):
                 self?.statusLabel.stringValue = "Not saved — \(error.localizedDescription)"
                 self?.reload()

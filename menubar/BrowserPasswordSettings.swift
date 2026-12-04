@@ -6,11 +6,20 @@ import AppKit
 /// signed-in browser can never change it. Setting or removing it signs every browser out.
 final class BrowserPasswordSettings: NSObject {
     private let passwordField = SecretField(width: 420)
+    private var helpLabel: NSTextField!
     private let statusLabel = PageKit.label("", .secondary, colour: .secondaryLabelColor, wrapping: true)
     private let setButton = PageKit.primaryButton("Set Password", regular: true)
     private let removeButton = PageKit.button("Remove Password", regular: true)
 
     lazy var rows: [NSView] = build()
+
+    private static func helpText() -> String {
+        let port = GatewayController.shared.port
+        return "Open Gateway's admin pages from a phone or another Mac's browser at "
+            + "http://<this Mac's Tailscale address>:\(port)/admin and sign in at /admin/login with this password. "
+            + "The Gateway API key is for apps like Story Studio KH and does not sign in at /admin/login. "
+            + "Only a salted hash is kept on this Mac."
+    }
 
     private func build() -> [NSView] {
         passwordField.placeholderString = "At least 8 characters"
@@ -18,12 +27,10 @@ final class BrowserPasswordSettings: NSObject {
         setButton.action = #selector(setPassword)
         removeButton.target = self
         removeButton.action = #selector(removePassword)
+        let help = PageKit.help(Self.helpText())
+        helpLabel = help
         return [
-            PageKit.help(
-                "Open Gateway's admin pages from a phone or another Mac's browser at "
-                + "http://<this Mac's Tailscale address>:8787/admin and sign in with this password. "
-                + "The gateway API key also works there. Only a scrambled hash is kept on this Mac."
-            ),
+            help,
             PageKit.formRow("Password", [passwordField] as [NSView]),
             PageKit.row([setButton, removeButton]),
             statusLabel,
@@ -31,6 +38,7 @@ final class BrowserPasswordSettings: NSObject {
     }
 
     func load() {
+        helpLabel?.stringValue = Self.helpText()
         GatewayAPI.get("/admin/api/settings/browser-password") { [weak self] result in
             guard let self else { return }
             switch result {
@@ -46,7 +54,12 @@ final class BrowserPasswordSettings: NSObject {
         let isSet = payload["set"] as? Bool ?? false
         removeButton.isEnabled = isSet
         setButton.title = isSet ? "Change Password" : "Set Password"
-        setStatus(isSet ? "A browser password is set." : "No browser password. Browsers sign in with the gateway API key.", .off)
+        setStatus(
+            isSet
+                ? "A browser password is set for remote browser sign-in."
+                : "No browser password is set. Remote browser sign-in at /admin/login stays disabled until you set one; the Gateway API key is for apps like Story Studio KH.",
+            .off
+        )
     }
 
     private func setStatus(_ text: String, _ health: Health) {
@@ -78,7 +91,9 @@ final class BrowserPasswordSettings: NSObject {
     @objc private func removePassword() {
         let alert = NSAlert()
         alert.messageText = "Remove the browser password?"
-        alert.informativeText = "Browsers are signed out and can sign in again only with the gateway API key."
+        alert.informativeText =
+            "Remote browsers are signed out and cannot sign in at /admin/login again until you set a new browser password. "
+            + "Apps like Story Studio KH still use the Gateway API key."
         alert.addButton(withTitle: "Remove Password")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }

@@ -1903,6 +1903,45 @@ class JobStore:
                 self._conn.rollback()
                 raise
 
+    def extension_account_reconcile(self, provider: str, account_id: str,
+                                    *, outcome: str = "failed",
+                                    now: float | None = None) -> list[dict[str, str]]:
+        """Clear held reservations for `(provider, account_id)` once an operator verifies the outcome."""
+        provider = self._acc_text("provider", provider, limit=120, required=True)
+        account_id = self._acc_text("account_id", account_id, limit=200, required=True)
+        if outcome not in {"failed", "succeeded"}:
+            raise ExtensionAccountRefused("OUTCOME_INVALID", "outcome must be succeeded or failed")
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                rows = self._conn.execute(
+                    "SELECT worker_id, worker_job_id, job_id FROM extension_account_reservations "
+                    "WHERE provider = ? AND account_id = ? AND state = 'held'",
+                    (provider, account_id),
+                ).fetchall()
+                settled = [
+                    {
+                        "worker_id": str(r["worker_id"]),
+                        "worker_job_id": str(r["worker_job_id"]),
+                        "job_id": str(r["job_id"]),
+                    }
+                    for r in rows
+                ]
+                if settled:
+                    self._conn.execute(
+                        "UPDATE extension_account_reservations SET state = 'debited', "
+                        "outcome = ?, settled_at = COALESCE(settled_at, ?), "
+                        "terminal_at = COALESCE(terminal_at, ?), updated_at = ? "
+                        "WHERE provider = ? AND account_id = ? AND state = 'held'",
+                        (outcome, ts, ts, ts, provider, account_id),
+                    )
+                self._conn.commit()
+                return settled
+            except BaseException:
+                self._conn.rollback()
+                raise
+
     def extension_account_reservation(self, worker_id: str, token_id: str,
                                       worker_job_id: str) -> dict[str, Any] | None:
         """Exact durable ownership of a worker job, or None when the token cannot claim it."""

@@ -1043,6 +1043,9 @@
       <div class="row" id="fleet-trash-actions">
         <button type="button" class="danger" id="fleet-trash-empty-all"
                 onclick="emptyTrashEverywhere()">Empty all trash…</button>
+        <button type="button" class="sm" id="fleet-trash-native"
+                onclick="openNativeFleetTrash()"
+                title="Open Gateway Studio KH’s Fleet Trash sheet to inspect or permanently delete items in one Mac’s Hub Trash Folder">Fleet Trash…</button>
         <button type="button" class="sm" onclick="loadTrash(true)">Read every Mac again</button>
       </div>
       <div class="tablewrap" id="fleet-trash-wrap"></div>
@@ -1456,15 +1459,15 @@
     <div id="ew-readiness" style="margin-bottom:12px"></div>
     <div class="pane-status" id="ew-status">Reading browser workers…</div>
     <p class="hint" style="margin:0 0 12px;max-width:760px">
-      Chrome extensions that make video in Flow for this Gateway. Each run spends Flow credits, so
-      a job a worker took and then went quiet on is <b>held, never sent again</b>.
+      Chrome extensions that run image, video, and audio jobs for this Gateway (Flow, Fish Audio, and ElevenLabs). Each
+      paid run spends provider credits, so a job a worker took and then went quiet on is <b>held, never sent again</b>.
     </p>
     <p class="hint" style="margin:-8px 0 12px;max-width:760px">
-      Pair shows a token <b>once</b> — copy it into the Chrome extension's Gateway settings
-      (Options → Gateway Studio): paste the token and this address <b id="ew-base">this Gateway</b>.
+      Pair creates a worker token saved in this Mac’s private worker-token file — copy it into the Chrome extension’s
+      Gateway settings (Options → Gateway Studio) along with <b id="ew-base">this Gateway</b>.
       The worker's id is the name you typed above; the extension fills it in by itself on its first
       connect, so there is nothing else to copy. A worker that is working reads <b>online</b> with the
-      time it last checked in; while it makes a video, Details shows the job it is on.
+      time it last checked in; while it runs an image, video, or audio job, Details shows the job it is on.
     </p>
     <div id="ew-pair" class="row" style="display:none;gap:var(--s8);margin-bottom:12px">
       <label for="ew-worker-id">Worker name</label>
@@ -1490,7 +1493,7 @@
       working and the extension must be updated.
     </p>
     <div id="ew-token" class="row" style="display:none;gap:var(--s8);margin-bottom:12px">
-      <label for="ew-token-value" id="ew-token-label">Paste this into the extension now; it is not shown again</label>
+      <label for="ew-token-value" id="ew-token-label">Paste this into the extension’s Gateway settings (worker tokens stay in Details; manager tokens are shown once)</label>
       <input id="ew-token-value" type="password" readonly autocomplete="off" spellcheck="false">
       <button class="sm" type="button" id="ew-token-eye" onclick="ewTokenReveal(this)" aria-label="Show the token">Show</button>
       <button class="sm" type="button" onclick="ewTokenCopy(this)">Copy</button>
@@ -1910,6 +1913,16 @@ function saveToken() {
   setView(state.view);
 }
 
+function isAuthPromptRequired(status, body, message) {
+  if (status === 401) return true;
+  if (status !== 403) return false;
+  // Action-specific 403 refusals (guest bounds, local-app-only routes, operator scopes,
+  // cross-site checks) must surface their message instead of booting the user to /admin/login.
+  const code = String(body?.code || '');
+  if (code) return false;
+  return /^Invalid API key\.?$/i.test(String(message || '').trim());
+}
+
 async function api(path, opts) {
   const options = Object.assign({}, opts || {});
   options.headers = adminHeaders(options.headers);
@@ -1925,11 +1938,11 @@ async function api(path, opts) {
   try { text = await res.text(); }
   catch (error) { error.ambiguous = String(options.method || 'GET').toUpperCase() !== 'GET'; throw error; }
   let body = {}; try { body = text ? JSON.parse(text) : {}; } catch { body = { detail: text }; }
-  // A refusal to identify is the one failure worth explaining rather than throwing:
-  // "HTTP 401" sends nobody anywhere.
+  // A refusal to identify (401 or rejected API key) is worth explaining rather than throwing:
+  // "HTTP 401" sends nobody anywhere, while action-specific 403 refusals throw to the caller.
   if (!res.ok) {
     const message = apiErrorMessage(body?.detail, res.status);
-    if (res.status === 401 || res.status === 403) showTokenPrompt(message);
+    if (isAuthPromptRequired(res.status, body, message)) showTokenPrompt(message);
     const error = new Error(message);
     error.status = res.status;   // a page that reads "switched off" from a 404 needs the code
     error.body = body;           // a route's own flags (e.g. `can_force`) are part of the answer
@@ -1967,9 +1980,18 @@ function apiErrorMessage(detail, status) {
 // end up in logs and history.
 async function apiBlob(path) {
   const res = await fetch('/admin/api' + path, { headers: adminHeaders() });
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 401) {
     showTokenPrompt('This gateway needs its API key to show artifacts.');
     throw new Error('this gateway needs its API key');
+  }
+  if (res.status === 403) {
+    let body = {};
+    try { body = JSON.parse(await res.text()); } catch { /* ignore */ }
+    const message = apiErrorMessage(body?.detail, 403);
+    if (isAuthPromptRequired(403, body, message)) {
+      showTokenPrompt(message || 'This gateway needs its API key to show artifacts.');
+    }
+    throw new Error(message);
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.blob();
@@ -4947,7 +4969,7 @@ const PROVIDER_TABS = [
   { key: 'list', title: 'Providers', icon: 'providers', hint: 'Keys, locations and the models each offers' },
   // SFX sits with the providers because it is the same kind of subject — a place a key is held.
   { key: 'sfx', title: 'SFX', icon: 'audio', hint: 'Where cue and bed audio comes from, and its key' },
-  { key: 'extension-workers', title: 'Workers', icon: 'person', hint: 'Chrome extensions that make video for this Gateway' },
+  { key: 'extension-workers', title: 'Workers', icon: 'person', hint: 'Chrome extensions that run image, video, and audio jobs for this Gateway' },
   // Capacity is the settings-and-numbers half: concurrency, the live queue, measured limits and
   // pools are sections of one subject (how much runs, and what is holding it), not four pages.
   { key: 'capacity', title: 'Capacity', icon: 'analytics', hint: 'How much runs at once, what is waiting, and the pools that route around limits' },
@@ -12184,6 +12206,18 @@ async function emptyTrashEverywhere() {
   }
 }
 
+function openNativeFleetTrash() {
+  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.gatewayApp;
+  if (IN_APP && handler && typeof handler.postMessage === 'function') {
+    handler.postMessage({ action: 'openFleetTrash' });
+    return;
+  }
+  const msg = 'Open Gateway Studio KH on this Mac and choose View → Fleet Trash… to permanently delete individual Hub Trash Folder items.';
+  const box = document.getElementById('fleet-trash-result');
+  if (box) box.textContent = msg;
+  if (typeof uiAlert === 'function') uiAlert(msg, { title: 'Fleet Trash…' });
+}
+
 async function emptyTrashOne(key) {
   if (trashRunning) return;
   const machines = (lastFleetPayload && lastFleetPayload.machines) || [];
@@ -12206,6 +12240,18 @@ async function emptyTrashOne(key) {
     trashRunning = false;
     renderFleetTrash({ machines: (lastFleetPayload && lastFleetPayload.machines) || machines });
   }
+}
+
+function openNativeFleetTrash() {
+  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.gatewayApp;
+  if (IN_APP && handler && typeof handler.postMessage === 'function') {
+    handler.postMessage({ action: 'openFleetTrash' });
+    return;
+  }
+  const msg = 'Open Gateway Studio KH on this Mac and choose View → Fleet Trash… to permanently delete individual Hub Trash Folder items.';
+  const box = document.getElementById('fleet-trash-result');
+  if (box) box.textContent = msg;
+  if (typeof uiAlert === 'function') uiAlert(msg, { title: 'Fleet Trash…' });
 }
 
 async function loadFleet(force) {

@@ -1402,6 +1402,28 @@ def _admin_routes() -> None:
         return {"history": runtime.store.extension_account_history(provider, account_id),
                 "jobs": runtime.store.extension_account_reservations(provider=provider, account_id=account_id)}
 
+    @router.post("/admin/api/extension-workers/accounts/reconcile", dependencies=[Depends(require_local_app)])
+    async def extension_account_reconcile(request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        from . import runtime
+
+        body = await _json(request)
+        outcome = str(body.get("outcome") or "failed").strip()
+        try:
+            settled = runtime.store.extension_account_reconcile(
+                body.get("provider"),
+                body.get("account_id"),
+                outcome=outcome,
+            )
+        except ValueError as exc:
+            return _refusal(422, "ACCOUNT_CONTROL_INVALID", str(exc))
+        for item in settled:
+            held = broker.get(item["worker_job_id"])
+            if held is not None:
+                broker.forget(held)
+        return {"ok": True, "reconciled": len(settled), "jobs": settled}
+
     @router.post("/admin/api/extension-workers", dependencies=[Depends(require_local_app)])
     async def extension_workers_mint(request: Request):
         if not enabled():

@@ -192,8 +192,18 @@ class PairingTests(unittest.TestCase):
     def test_admin_ui_includes_browser_worker_readiness_checklist(self):
         page = self.local.get("/admin/")
         self.assertEqual(page.status_code, 200)
-        for needle in ("ew-readiness", "renderEwReadiness", "ewSetDispatch", "ewEnableProviders"):
+        for needle in (
+            "ew-readiness",
+            "renderEwReadiness",
+            "ewSetDispatch",
+            "ewEnableProviders",
+            "fleet-trash-native",
+            "openNativeFleetTrash",
+            "image, video, and audio",
+            "isAuthPromptRequired",
+        ):
             self.assertIn(needle, page.text)
+        self.assertNotIn("make video in Flow", page.text)
 
 
 if __name__ == "__main__":
