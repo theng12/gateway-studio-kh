@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.327</title>
+      <pubDate>Sat, 05 Dec 2026 15:50:13 +0000</pubDate>
+      <sparkle:version>0.2.327</sparkle:version>
+      <sparkle:shortVersionString>0.2.327</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Hub Neural Upscaler routing & `/v1/upscale` API.** Exposes Hub Studio KH Apple Silicon MPS upscalers (`RealESRGAN_x4plus_anime_6B` and `RealESRGAN_x4plus`) across `/v1/models`, `/v1/upscale/models`, and fleet lane scheduling (`image.upscale`), with durable `POST /v1/upscale`, status, download, and cancel routes plus Admin Models grouping.
+- **Share `0 cr` Flow images across all workers & enforce pacing/error-7 cooldown.** Allows `Pro (overflow)` workers to quote and immediately share `0 cr` Flow `image` (`BELUGA`) batches alongside free workers while reserving `Free (use first)` for paid video and priced jobs, parses `pacingCooldownUntil` to enforce randomized human pacing and Flow `error 7` backoff on both free images and paid videos, and fixes `extension_account_available` returning a tuple on held reservations.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.327/9a87ebf401be-Gateway.Studio.KH-0.2.327-baf84136-202612051548.dmg" length="63835793" type="application/octet-stream" sparkle:edSignature="DOG/72Dl+ndb+S3fGLLMueaVfHmgonFfrDEy3thn72ukxQOIW2Z8j5dMoI9VRZP1Q4WyNDdU76g7EJIfAldhAw==" />
+    </item>
+    <item>
       <title>Version 0.2.326</title>
       <pubDate>Sat, 05 Dec 2026 14:46:37 +0000</pubDate>
       <sparkle:version>0.2.326</sparkle:version>
