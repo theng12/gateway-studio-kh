@@ -32,9 +32,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-#: How long an uploaded reference image is held. Story submits within seconds of the upload; a
-#: generous quarter hour covers a retry after a slow admission without keeping bytes for ever.
-TTL_S = 15 * 60
+#: How long an uploaded reference image is held (sliding on `get()`). A 60-minute window allows
+#: multi-beat production scripts to upload hero/state sheets once and reuse their `asset_id`s
+#: across a full batch without re-uploading every beat.
+TTL_S = 60 * 60
 #: One upload ceiling, the same number the transcription and video routes refuse past.
 MAX_SOURCE_IMAGE_BYTES = 25 * 1024 * 1024
 #: Media types a reference image may be. The Hub's broker reads the bytes into its multipart door;
@@ -73,14 +74,23 @@ def store(content: bytes, filename: str, media_type: str) -> dict[str, Any]:
 
 
 def get(asset_id: str) -> dict[str, Any] | None:
-    """The held image, or None once it expired or was never uploaded. `digest` is the id."""
+    """The held image, or None once it expired or was never uploaded. `digest` is the id.
+
+    Refreshes the entry's expiry timestamp on hit so reused assets stay warm across a batch.
+    """
+    key = str(asset_id or "")
     with _LOCK:
-        _prune(time.time())
-        value = _IMAGES.get(str(asset_id or ""))
+        now = time.time()
+        _prune(now)
+        value = _IMAGES.get(key)
+        if value is not None:
+            content, filename, media_type, _ = value
+            _IMAGES[key] = (content, filename, media_type, now)
+            value = _IMAGES[key]
     if value is None:
         return None
     content, filename, media_type, stored_at = value
-    return {"id": str(asset_id), "digest": str(asset_id), "content": content,
+    return {"id": key, "digest": key, "content": content,
             "filename": filename, "media_type": media_type, "stored_at": stored_at,
             "bytes": len(content), "expires_at": _iso(stored_at + TTL_S)}
 

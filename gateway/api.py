@@ -4246,7 +4246,8 @@ def _refuse_references_this_lane_cannot_take(
     gateway number would be one Story was never told about.
     """
     from .providers.definitions import (
-        KIND_STUDIO_HUB, hub_image_mode, image_reference_limits, image_reference_state,
+        KIND_CHROME_EXTENSION, KIND_STUDIO_HUB, hub_image_mode,
+        image_reference_limits, image_reference_state,
     )
 
     raw = (model or {}).get("raw") or {}
@@ -4271,11 +4272,11 @@ def _refuse_references_this_lane_cannot_take(
             "reference_asset_ids.",
             "INVALID_PARAMS",
         )
-    if getattr(definition, "kind", None) != KIND_STUDIO_HUB:
-        # The model takes references; this gateway cannot carry them to *this* lane. The Studio
-        # Hub adapter is the only one that reads the staged reference bytes today, so a cloud
-        # endpoint that wants a reference URL of its own would be handed nothing — the silent
-        # text-to-image render this whole guard exists to prevent. Whose limit it is, said plainly.
+    if getattr(definition, "kind", None) not in (KIND_STUDIO_HUB, KIND_CHROME_EXTENSION):
+        # The model takes references; this gateway cannot carry them to *this* lane. Studio Hub
+        # and Chrome Extension adapters read staged reference bytes today, so a cloud endpoint
+        # that wants a reference URL of its own would be handed nothing — the silent text-to-image
+        # render this whole guard exists to prevent. Whose limit it is, said plainly.
         raise GatewayError(
             400,
             "This model takes reference images, but this gateway cannot send them to that "

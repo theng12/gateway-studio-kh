@@ -20,10 +20,14 @@ from _isolation import sandbox_env  # noqa: E402
 
 _SANDBOX = sandbox_env("gateway-image-ref-cap-gate-")
 
+from gateway.catalog import catalog  # noqa: E402
 from gateway.providers.credentials import CredentialStore  # noqa: E402
 from gateway.providers.definitions import (  # noqa: E402
-    PROVIDERS_BY_ID, image_reference_state,
+    PROVIDERS_BY_ID, image_reference_limits, image_reference_state,
 )
+from gateway.adapters import BackendRequest  # noqa: E402
+from gateway.adapters.chrome_extension import _image_payload  # noqa: E402
+from gateway import api  # noqa: E402
 from gateway.providers.models import ModelInventory  # noqa: E402
 
 
@@ -60,6 +64,45 @@ class ImageReferenceCapabilityGateTests(unittest.TestCase):
                  "raw": {"capabilities": ["txt2img", "edit"], "lane_contract": {
                      "references": {"min": 1, "max": 4}}}}
         self.assertTrue(self.inventory.can_publish(definition, model))
+
+    def test_chrome_extension_flow_image_reference_capabilities_and_validation(self) -> None:
+        definition = PROVIDERS_BY_ID["story-studio-image"]
+        model = {"model_id": "BELUGA", "display_name": "Nano Banana 2.1", "modality": "image",
+                 "raw": {"aspect_ratios": ["16:9", "9:16"], "max_reference_images": 4}}
+        self.assertTrue(self.inventory.can_publish(definition, model))
+        self.assertTrue(image_reference_state("chrome_extension", "BELUGA", model["raw"]))
+        self.assertEqual(image_reference_limits(model["raw"]), {"min": 1, "max": 4, "max_dimension": None})
+
+        row = catalog._story_row("image", definition, model)
+        self.assertIs(row["supports_reference_images"], True)
+        self.assertEqual(row["min_reference_images"], 1)
+        self.assertEqual(row["max_reference_images"], 4)
+        self.assertEqual(row["operations"], ["text-to-image", "image-to-image"])
+
+        api._refuse_references_this_lane_cannot_take(
+            definition, model, {"_reference_digests": ["a", "b"]}
+        )
+        with self.assertRaises(api.GatewayError) as over:
+            api._refuse_references_this_lane_cannot_take(
+                definition, model, {"_reference_digests": ["a", "b", "c", "d", "e"]}
+            )
+        self.assertEqual((over.exception.status, over.exception.code), (400, "INVALID_PARAMS"))
+
+        png_header = b"\x89PNG\r\n\x1a\n"
+        refs = [
+            {"mediaType": "image/png", "dataBase64": __import__("base64").b64encode(png_header + b"1").decode("ascii")},
+            {"mediaType": "image/png", "dataBase64": __import__("base64").b64encode(png_header + b"2").decode("ascii")},
+        ]
+        job = _image_payload(
+            BackendRequest(
+                provider_id="story-studio-image", model_id="BELUGA", modality="image",
+                params={"prompt": "hero wet and muddy", "aspect_ratio": "9:16"},
+                values={}, base_url="", checkpoint=lambda _ref: None,
+            ),
+            refs,
+        )
+        self.assertEqual(job["aspectRatio"], "9:16")
+        self.assertEqual(job["referenceImages"], refs)
 
 
 if __name__ == "__main__":

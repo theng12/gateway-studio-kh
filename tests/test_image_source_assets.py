@@ -145,8 +145,16 @@ class RefusalTests(_Case):
 
 
 class RetentionTests(_Case):
-    def test_the_window_is_the_video_routes_fifteen_minutes(self) -> None:
-        self.assertEqual(image_assets.TTL_S, 900)
+    def test_the_window_is_sixty_minutes_and_slides_on_use(self) -> None:
+        self.assertEqual(image_assets.TTL_S, 3600)
+        body = self.upload(png()).json()
+        with image_assets._LOCK:
+            content, filename, media_type, _ = image_assets._IMAGES[body["id"]]
+            image_assets._IMAGES[body["id"]] = (
+                content, filename, media_type, time.time() - image_assets.TTL_S + 120)
+        hit = image_assets.get(body["id"])
+        self.assertIsNotNone(hit)
+        self.assertGreater(hit["stored_at"], time.time() - 5, "get() refreshes sliding TTL")
 
     def test_an_entry_past_the_window_is_dropped(self) -> None:
         body = self.upload(png()).json()

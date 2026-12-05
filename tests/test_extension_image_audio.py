@@ -170,7 +170,7 @@ class ImagePayloadRefusalTests(_PayloadChecks):
 
     def test_bad_aspect_ratio_refuses(self):
         with self.assertRaises(BackendError) as caught:
-            ChromeExtensionBackend().generate(self._request(aspect_ratio="9:16"))
+            ChromeExtensionBackend().generate(self._request(aspect_ratio="4:3"))
         self.assertEqual(caught.exception.code, "INVALID_REQUEST")
 
     def test_too_many_references_refuses(self):

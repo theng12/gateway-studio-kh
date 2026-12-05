@@ -4,7 +4,8 @@
   "source_sha256": "26647036aa6fd33160acefd51eb8e4e2d2d3007abd1da200ab09939f5cb09f70",
   "source_date": "2026-12-03",
   "aspect_ratios": [
-    "16:9"
+    "16:9",
+    "9:16"
   ],
   "max_reference_images": 4,
   "models": [

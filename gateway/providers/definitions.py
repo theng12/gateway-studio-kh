@@ -177,7 +177,7 @@ def music_can_serve(model_id: str) -> bool:
 #: schemas already come from) for the reference field's real name and arity
 #: (`image_url` on some endpoints, `image_urls` on others), send it, and drop the
 #: kind from this gate.
-IMAGE_REFERENCE_CAPABLE_KINDS: frozenset[str] = frozenset({KIND_STUDIO_HUB})
+IMAGE_REFERENCE_CAPABLE_KINDS: frozenset[str] = frozenset({KIND_STUDIO_HUB, KIND_CHROME_EXTENSION})
 
 #: The pixel geometry each aspect ratio is **sent as**, shared by the two things
 #: that have to agree about it: the catalogue, which publishes it as the model's
@@ -433,6 +433,11 @@ def image_reference_state(kind: str, model_id: str, raw: dict[str, Any]) -> bool
         if reference is not None:
             return reference["available"]
         return False if modes or "image_modes" in raw else None
+    if kind == KIND_CHROME_EXTENSION:
+        max_refs = raw.get("max_reference_images")
+        if type(max_refs) is int:
+            return max_refs > 0
+        return None
     capabilities = raw.get("capabilities")
     haystack = ""
     if isinstance(capabilities, list) and capabilities:
@@ -472,6 +477,9 @@ def image_reference_limits(raw: dict[str, Any]) -> dict[str, int | None]:
     references = mode.get("references") if mode is not None else (
         contract.get("references") if isinstance(contract, dict) else None
     )
+    if references is None and isinstance(raw, dict) and type(raw.get("max_reference_images")) is int:
+        max_refs = raw["max_reference_images"]
+        references = {"min": 1 if max_refs > 0 else 0, "max": max_refs}
     references = references if isinstance(references, dict) else {}
 
     def stated(key: str) -> int | None:
