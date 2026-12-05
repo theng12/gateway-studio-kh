@@ -62,6 +62,11 @@ def account(value: Any, *, now: float) -> dict:
     if plan is not None and (not isinstance(plan, str) or not plan.strip() or len(plan) > 120):
         raise ValueError("plan must be an observed label or null")
     result["plan"] = plan
+    cadence = value.get("quotaCadence")
+    if cadence is not None:
+        if not isinstance(cadence, str) or cadence not in ("daily", "weekly", "monthly", "manual", "unknown"):
+            raise ValueError("quotaCadence must be daily, weekly, monthly, manual, or unknown")
+        result["quota_cadence"] = cadence
     buckets = value.get("creditBuckets")
     if buckets is not None:
         if not isinstance(buckets, list) or len(buckets) > 32:

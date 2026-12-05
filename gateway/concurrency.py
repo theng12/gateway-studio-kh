@@ -78,18 +78,30 @@ SOURCE_CURATED = "curated"
 SOURCE_GATEWAY = "gateway"
 #: An automatic fleet lane: the number is the live fleet's own capacity (D3).
 SOURCE_FLEET = "fleet"
+#: An automatic Chrome-extension lane: scaled from online ready browser workers.
+SOURCE_EXTENSION = "extension"
 
-#: The lanes the Studio Hub fleet serves, and the Hub operation each is published under.
-#: **Their caps follow the fleet by default** (owner, 2026-10-04: *"the fleet will grow — 70,
-#: 100, 200, 1000 Macs"*): a fixed 50 was set when the fleet had ~50 Macs and was binding at 56.
-#: A number the owner types is an optional ceiling; with none, the lane is what the reachable,
-#: unpaused groups publish, re-read every pass, and each group's per-model room is the real bound.
+#: All Studio Hub fleet lanes and the Hub operation each is served under.
+#: Their caps follow the fleet automatically across every modality.
 FLEET_LANES: dict[str, str] = {
+    "chat": "chat.completion",
     "tts": "voice.tts",
     "image": "image.text_to_image",
     "music": "music.generation",
     "transcription": "audio.transcription",
+    "video": "video.generation",
 }
+
+EXTENSION_PROVIDER_KINDS: dict[str, str] = {
+    "story-studio-image": "image",
+    "story-studio-video": "video",
+    "story-studio-audio": "audio",
+}
+
+
+def is_extension_provider(provider_id: str) -> bool:
+    """Whether `provider_id` is a self-scaled Chrome extension provider."""
+    return str(provider_id or "") in EXTENSION_PROVIDER_KINDS
 #: The per-lane cap the live settings file carried for every fleet lane before automatic lanes.
 #: It meant "about the fleet's size" when it was typed, so it is read as "not set" (automatic).
 #: ponytail: an owner who wants exactly 50 types 49 or 51; add an explicit flag if that matters.
@@ -841,6 +853,62 @@ def cloud_budget(provider_id: str) -> Budget:
     )
 
 
+def extension_budget(provider_id: str) -> Budget:
+    """Concurrency for a Chrome extension provider, auto-scaled from online ready workers."""
+    pid = str(provider_id or "")
+    kind = EXTENSION_PROVIDER_KINDS.get(pid)
+    ready = 0
+    if kind is not None:
+        try:
+            from . import extension_workers  # lazy to avoid import cycles
+
+            ready = int(extension_workers.broker.ready_worker_count(kind))
+        except Exception:  # noqa: BLE001 - uninitialized runtime falls back safely
+            ready = 0
+    stated = stated_provider_limit(pid)
+    if ready > 0:
+        if stated is not None and stated < ready:
+            return Budget(
+                limit=stated,
+                source=SOURCE_CURATED,
+                detail=f"capped at {stated} ({ready} online browser worker{'' if ready == 1 else 's'})",
+            )
+        return Budget(
+            limit=ready,
+            source=SOURCE_EXTENSION,
+            detail=f"Automatic — follows online browser workers (now {ready} ready)",
+        )
+    if stated is not None:
+        return Budget(
+            limit=stated,
+            source=SOURCE_CURATED,
+            detail=f"{SETTINGS_PATH.name} sets {pid} to {stated} (0 online browser workers)",
+        )
+    return Budget(
+        limit=DEFAULT_PROVIDER,
+        source=SOURCE_EXTENSION,
+        detail=(f"no ready browser workers online; allowing {DEFAULT_PROVIDER} admission "
+                "so jobs fail cleanly"),
+    )
+
+
+def extension_capacity_by_modality() -> dict[str, int]:
+    """Effective live extension worker capacity per Gateway modality when online workers > 0."""
+    out: dict[str, int] = {}
+    for pid, kind in EXTENSION_PROVIDER_KINDS.items():
+        modality = "tts" if kind == "audio" else kind
+        try:
+            from . import extension_workers
+
+            ready = int(extension_workers.broker.ready_worker_count(kind))
+        except Exception:  # noqa: BLE001
+            ready = 0
+        if ready > 0:
+            stated = stated_provider_limit(pid)
+            out[modality] = min(ready, stated) if stated is not None else ready
+    return out
+
+
 def pool_budget(member_ids: list[str]) -> Budget:
     """A model pool's concurrency: **the sum of what its members' providers allow**.
 
@@ -1097,7 +1165,11 @@ def settings_view(provider_ids: list[str] | None = None,
     for provider_id in sorted(known):
         # A Studio Hub location is governed by its own published slots, so reporting the
         # settings-file answer for it would be a number that does not describe the system.
-        budget = _hub_provider_budget(provider_id) or cloud_budget(provider_id)
+        budget = (
+            _hub_provider_budget(provider_id)
+            or (extension_budget(provider_id) if is_extension_provider(provider_id) else None)
+            or cloud_budget(provider_id)
+        )
         providers.append({
             "provider_id": provider_id,
             # `None` rather than a guess when the caller did not say: an unknown scope must not

@@ -52,6 +52,11 @@ def _worker_allows_kind(worker_kind: str | None, job_kind: str | None) -> bool:
     if not worker_kind or not job_kind:
         return False
     return worker_kind == "all" or worker_kind == job_kind
+#: Default cadence for background quota re-probe when an account is exhausted (`12 hours`).
+QUOTA_EXHAUSTED_PROBE_SECONDS = 12 * 3600
+_QUOTA_ERROR_RE = re.compile(
+    r"quota_exceeded|insufficient|out of credits|credit limit|rate.?limit|429", re.IGNORECASE
+)
 #: The largest finished file a worker may upload (Flow clips run to 256 MB, handoff §8).
 MAX_RESULT_BYTES = 256 * 1024 * 1024
 TOKEN_PREFIX = "ekw_"
@@ -557,6 +562,60 @@ class _Broker:
             return any(_worker_allows_kind(w.get("kind"), kind) and w.get("seen_at", 0) >= cutoff
                        and _current_worker(w, rows) for w in self.workers.values())
 
+    def ready_worker_count(self, kind: str | None = None) -> int:
+        """Count online, signed-in, ready, dispatch-enabled extension workers for `kind`."""
+        if not enabled():
+            return 0
+        now = time.time()
+        age = online_seconds()
+        candidates: list[tuple[str, str | None, str | None]] = []
+        with admin_session._lock, self._lock:
+            rows = _rows()
+            for entry in self.workers.values():
+                if not _current_worker(entry, rows):
+                    continue
+                if kind is not None and not _worker_allows_kind(entry.get("kind"), kind):
+                    continue
+                row = rows.get(entry.get("_token_id")) or {}
+                if row.get("dispatch_enabled") is not True:
+                    continue
+                if not (0 <= now - float(entry.get("seen_at") or 0) < age):
+                    continue
+                account = entry.get("account")
+                state = entry.get("state", account)
+                if not isinstance(state, dict):
+                    continue
+                if (state.get("connection") != "connected"
+                        or state.get("sign_in") != "signed_in"
+                        or state.get("readiness") != "ready"
+                        or state.get("enabled") is not True
+                        or state.get("paused") is True
+                        or not (0 <= now - float(state.get("observed_at") or 0) < age)):
+                    continue
+                rev = row.get("control_revision")
+                if rev is not None and state.get("control_revision") != rev:
+                    continue
+                candidates.append((
+                    str(entry["worker_id"]),
+                    str(account["provider"]) if isinstance(account, dict) and account.get("provider") else None,
+                    str(account["account_id"]) if isinstance(account, dict) and account.get("account_id") else None,
+                ))
+        if kind not in ("video", "audio") or not candidates:
+            return len(candidates)
+        try:
+            from . import runtime
+
+            ready = 0
+            for _wid, prov, acct_id in candidates:
+                if prov and acct_id:
+                    q = runtime.store.extension_account_quota_status(prov, acct_id, now=now)
+                    if q.get("is_exhausted"):
+                        continue
+                ready += 1
+            return ready
+        except Exception:  # noqa: BLE001 - store may be absent in isolated unit tests
+            return len(candidates)
+
     @staticmethod
     def _audio_member(entry: dict, payload: dict, now: float) -> bool:
         data = entry.get("audio_inventory", {}).get(payload.get("provider"), {})
@@ -673,6 +732,87 @@ class _Broker:
             job.error, job.ambiguous, job.state = error, ambiguous, state
             job.changed.set()
             return "live"
+
+    def fail_and_requeue_on_limit(self, worker: dict, job_id: str, error: str) -> str:
+        """Mark bound account exhausted on quota error and re-offer job if another worker can take it."""
+        from . import runtime
+
+        now = time.time()
+        age = online_seconds()
+        worker_id = worker["worker_id"]
+        token_id = worker["_token_id"]
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner != worker_id or job.owner_token_id != token_id or job.state != "claimed":
+                return self.answer(worker, job_id, state="failed", error=error, ambiguous=False)
+            job_kind = job.kind
+            job_provider = job.payload.get("provider", "flow" if job_kind in ("video", "image") else None)
+            excluded = set(job.insufficient_workers) | {worker_id}
+            entry = self.workers.get(worker_id) or {}
+            acct = entry.get("account") if _current_worker(entry, _rows()) else None
+        if isinstance(acct, dict) and acct.get("provider") and acct.get("account_id"):
+            runtime.store.extension_account_mark_exhausted(
+                acct["provider"],
+                acct["account_id"],
+                reason=error[:200] or "quota_exceeded",
+                now=now,
+            )
+        alternatives: list[tuple[str, str | None, str | None]] = []
+        with admin_session._lock, self._lock:
+            rows = _rows()
+            for wid, cand in self.workers.items():
+                if wid in excluded or not _current_worker(cand, rows):
+                    continue
+                if not _worker_allows_kind(cand.get("kind"), job_kind):
+                    continue
+                row = rows.get(cand.get("_token_id")) or {}
+                if row.get("dispatch_enabled") is not True:
+                    continue
+                if not (0 <= now - float(cand.get("seen_at") or 0) < age):
+                    continue
+                cand_acct = cand.get("account")
+                if job_provider and isinstance(cand_acct, dict) and cand_acct.get("provider") != job_provider:
+                    continue
+                cand_state = cand.get("state", cand_acct)
+                if not isinstance(cand_state, dict) or (
+                    cand_state.get("connection") != "connected"
+                    or cand_state.get("sign_in") != "signed_in"
+                    or cand_state.get("readiness") != "ready"
+                    or cand_state.get("enabled") is not True
+                    or cand_state.get("paused") is True
+                    or not (0 <= now - float(cand_state.get("observed_at") or 0) < age)
+                ):
+                    continue
+                alternatives.append((
+                    wid,
+                    str(cand_acct["provider"]) if isinstance(cand_acct, dict) and cand_acct.get("provider") else None,
+                    str(cand_acct["account_id"]) if isinstance(cand_acct, dict) and cand_acct.get("account_id") else None,
+                ))
+        has_other = False
+        for _wid, prov, acct_id in alternatives:
+            if prov and acct_id:
+                q = runtime.store.extension_account_quota_status(prov, acct_id, now=now)
+                if q.get("is_exhausted"):
+                    continue
+            has_other = True
+            break
+        if has_other:
+            released = runtime.store.extension_account_release_unspent(worker_id, token_id, job_id)
+            if released:
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if job is not None and job.state == "claimed" and job.owner == worker_id and job.owner_token_id == token_id:
+                        job.insufficient_workers.add(worker_id)
+                        job.state = "pending"
+                        job.owner = None
+                        job.owner_token_id = None
+                        job.reservation = None
+                        job.account_binding = None
+                        job.phase = ""
+                        job.message = ""
+                        job.changed.set()
+                        return "requeued"
+        return self.answer(worker, job_id, state="failed", error=error, ambiguous=False)
 
     def forget(self, job: WorkerJob) -> None:
         with self._lock:
@@ -833,11 +973,22 @@ class _Broker:
             for job in sorted(self._jobs.values(), key=lambda j: j.created_at):
                 if job.state != "pending" or not _worker_allows_kind(worker["kind"], job.kind):
                     continue
+                if worker["worker_id"] in job.insufficient_workers:
+                    continue
                 if job.kind == "audio" and not self._audio_member(entry, job.payload, now):
                     continue
                 provider = job.payload.get("provider", "flow" if job.kind in ("video", "image") else None)
                 if account["provider"] != provider or not job.gateway_job_id:
                     continue
+                quota = runtime.store.extension_account_quota_status(
+                    account["provider"], account["account_id"], now=now,
+                )
+                is_free_quote = quote is not None and float(quote.get("value") or 0) == 0
+                if quota.get("is_exhausted") and not is_free_quote:
+                    # Exhausted accounts stay unavailable for paid work until reset/upgrade,
+                    # while zero-priced models (e.g. BELUGA Flow images) can still quote/run.
+                    if not (quote is None and job.kind == "image" and provider == "flow"):
+                        continue
                 digest = extension_accounts.payload_sha256(job.payload)
                 matched_quote = (
                     quote is not None
@@ -969,11 +1120,30 @@ def _settle_account(worker_id: str | None, token_id: str | None, job_id: str, ou
 
 def worker_control(worker: dict) -> dict:
     row = _rows().get(worker["_token_id"], {})
-    return {"credentialGeneration": row.get("credential_generation"),
+    ctrl = {"credentialGeneration": row.get("credential_generation"),
             "dispatchEnabled": row.get("dispatch_enabled") is True,
             "closeRequested": row.get("close_requested") is True,
             "revision": row.get("control_revision"), "requestedAt": row.get("control_requested_at"),
             "pacing": row.get("pacing", {"minSeconds": 5, "maxSeconds": 15})}
+    entry = broker.workers.get(worker.get("worker_id") or "")
+    acct = entry.get("account") if isinstance(entry, dict) else None
+    if isinstance(acct, dict) and acct.get("provider") and acct.get("account_id"):
+        try:
+            from . import runtime
+
+            q = runtime.store.extension_account_quota_status(acct["provider"], acct["account_id"])
+            ctrl["quota"] = {
+                "state": q["quota_state"],
+                "cadence": q["quota_cadence"],
+                "resetAt": q["reset_at"],
+                "exhaustedAt": q["exhausted_at"],
+                "exhaustedReason": q["exhausted_reason"],
+                "probeIntervalSeconds": QUOTA_EXHAUSTED_PROBE_SECONDS,
+                "recheckRequestedAt": q["recheck_requested_at"],
+            }
+        except Exception:  # noqa: BLE001 - runtime store absent in isolated tests
+            pass
+    return ctrl
 
 
 async def _account_body(request: Request) -> dict:
@@ -1293,7 +1463,13 @@ async def workers_fail(job_id: str, request: Request,
     # Only `false` exactly is a definite failure: anything else may have spent credits.
     ambiguous = body.get("ambiguous") is not False
     error = str(body.get("error") or "the worker reported a failure")[:500]
-    outcome = broker.answer(worker, job_id, state="failed", error=error, ambiguous=ambiguous)
+    quota_limit = body.get("limit") is True or bool(_QUOTA_ERROR_RE.search(error))
+    if not ambiguous and quota_limit:
+        outcome = broker.fail_and_requeue_on_limit(worker, job_id, error)
+        if outcome == "requeued":
+            return {"ok": True, "requeued": True}
+    else:
+        outcome = broker.answer(worker, job_id, state="failed", error=error, ambiguous=ambiguous)
     if outcome == "missing":
         return _refusal(404, "JOB_NOT_FOUND", "no job of this worker has that id")
     if outcome == "taken":
@@ -1501,6 +1677,38 @@ def _admin_routes() -> None:
         if not changed:
             return _refusal(404, "ACCOUNT_NOT_FOUND", "observe the actual account before enabling it")
         return {"ok": True, "enabled": body["enabled"]}
+
+    @router.post("/admin/api/extension-workers/accounts/recheck", dependencies=[Depends(require_local_app)])
+    async def extension_account_recheck(request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        from . import runtime
+
+        body = await _json(request)
+        try:
+            updated = runtime.store.extension_account_request_recheck(body.get("provider"), body.get("account_id"))
+        except ValueError as exc:
+            return _refusal(422, "ACCOUNT_CONTROL_INVALID", str(exc))
+        if updated is None:
+            return _refusal(404, "ACCOUNT_NOT_FOUND", "observe the account before requesting a recheck")
+        return {"ok": True, "account": updated}
+
+    @router.put("/admin/api/extension-workers/accounts/cadence", dependencies=[Depends(require_local_app)])
+    async def extension_account_cadence(request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        from . import runtime
+
+        body = await _json(request)
+        try:
+            updated = runtime.store.extension_account_set_cadence(
+                body.get("provider"), body.get("account_id"), body.get("cadence")
+            )
+        except ValueError as exc:
+            return _refusal(422, "ACCOUNT_CONTROL_INVALID", str(exc))
+        if updated is None:
+            return _refusal(404, "ACCOUNT_NOT_FOUND", "observe the account before setting its cadence")
+        return {"ok": True, "account": updated}
 
     @router.get("/admin/api/extension-workers/accounts/history", dependencies=[Depends(require_admin)])
     def extension_account_history(provider: str, account_id: str):

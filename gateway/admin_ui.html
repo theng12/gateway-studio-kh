@@ -4338,7 +4338,7 @@ function renderConcurrency(data) {
       <div class="hint" style="margin-top:6px">In force: ${esc(queueHours)} h (${esc(queue.source || 'gateway')}). A job still waiting after this fails as a queue timeout and Story can retry it. Blank returns to the built-in default.</div>
     </div>
     <h3 style="margin:16px 0 6px">Lanes</h3>
-    <p class="hint" style="margin:0 0 8px">How much of the pool one kind of work may hold. A blank box means no cap: a fleet lane (tts, image, music, transcription) then follows the fleet automatically, and any other lane may use the whole pool. A number is a ceiling.</p>
+    <p class="hint" style="margin:0 0 8px">How much of the pool one kind of work may hold. A blank box means no cap: every fleet lane (chat, tts, image, music, transcription, video) and extension workers scale automatically; any other lane may use the whole pool. A number is a ceiling.</p>
     <table class="grid">
       <thead><tr><th>Lane</th><th>Limit</th><th>In force</th><th>Where it came from</th></tr></thead>
       <tbody>${laneRows || '<tr><td colspan="4" class="muted">No lanes.</td></tr>'}</tbody>
@@ -5247,6 +5247,24 @@ function ewAccountCard(a, index = 0) {
   const off = a.gateway_enabled ? 'ON' : 'OFF';
   const spendingTone = a.gateway_enabled ? 'ok' : 'bad';
   const freshTone = a.fresh === true ? 'ok' : 'warn';
+  const isExhausted = a.is_exhausted === true || a.quota_state === 'exhausted';
+  const quotaTone = isExhausted ? 'bad' : 'ok';
+  const quotaLabel = isExhausted
+    ? (a.reset_at != null ? `Exhausted · resets ${ewAt(a.reset_at)}` : 'Exhausted')
+    : 'Quota OK';
+  const cadenceVal = a.quota_cadence || 'unknown';
+  const cadenceSelect = IN_APP
+    ? `<select class="sm" aria-label="Reset cadence for ${esc(a.account_id)}" data-ew-provider="${esc(a.provider)}" data-ew-account="${esc(a.account_id)}" onchange="ewAccountCadence(this.dataset.ewProvider, this.dataset.ewAccount, this.value, this)">
+        <option value="daily"${cadenceVal === 'daily' ? ' selected' : ''}>Daily reset</option>
+        <option value="weekly"${cadenceVal === 'weekly' ? ' selected' : ''}>Weekly reset</option>
+        <option value="monthly"${cadenceVal === 'monthly' ? ' selected' : ''}>Monthly reset</option>
+        <option value="manual"${cadenceVal === 'manual' ? ' selected' : ''}>Manual / upgrade</option>
+        <option value="unknown"${cadenceVal === 'unknown' ? ' selected' : ''}>Auto cadence</option>
+      </select>`
+    : '';
+  const recheckBtn = IN_APP
+    ? `<button class="sm" type="button" data-ew-provider="${esc(a.provider)}" data-ew-account="${esc(a.account_id)}" onclick="ewAccountRecheck(this.dataset.ewProvider, this.dataset.ewAccount, this)">Recheck</button>`
+    : '';
   const workersList = Array.isArray(a.workers) && a.workers.length ? a.workers.join(', ') : '';
   const heading = workersList
     ? `<b>${esc(workersList)}</b> <span class="hint">${esc(a.provider)} · ${esc(a.account_id)}</span>`
@@ -5261,19 +5279,22 @@ function ewAccountCard(a, index = 0) {
         <div class="row" style="gap:6px;align-items:center">
           ${heading}
           <span class="badge ${spendingTone}">spending ${off}</span>
+          <span class="badge ${quotaTone}">${esc(quotaLabel)}</span>
           <span class="badge ${freshTone}">${a.fresh === true ? 'fresh' : 'stale'}</span>
         </div>
         <div class="hint" style="margin-top:4px">Balance: ${ewBalance(a.balance)} · reset: ${ewReset(a)}${a.plan ? ` · Plan: ${esc(a.plan)}` : ''}</div>
       </div>
       <div class="row" style="gap:6px;flex:0 0 auto;flex-wrap:nowrap;align-items:center">
+        ${cadenceSelect}
+        ${recheckBtn}
         <button class="sm" type="button" aria-expanded="false" aria-controls="${detailId}" onclick="toggleEwAccountDetail(${index}, this)">Details</button>
         ${toggle}
       </div>
     </div>
     <div class="ew-account-detail" id="${detailId}" hidden>
       <div>Source: ${esc(a.source)} · observed ${ewAgo(a.observed_at)}</div>
-      <div>Connection: ${esc(a.connection)} · sign-in: ${esc(a.sign_in)}</div>
-      <div>Readiness: ${esc(a.readiness)} · activity: ${esc(a.activity)}</div>
+      <div>Connection: ${esc(a.connection)} · sign-in: ${esc(a.sign_in)} · cadence: ${esc(cadenceVal)}</div>
+      <div>Readiness: ${esc(a.readiness)} · activity: ${esc(a.activity)}${a.exhausted_reason ? ` · exhausted: ${esc(a.exhausted_reason)}` : ''}</div>
     </div>
   </div>`;
 }
@@ -5888,6 +5909,36 @@ async function ewAccountToggle(provider, accountId, enabled, btn) {
   } catch (e) {
     ewSay(`Could not change ${accountId}: ${e.message}`, false);
     btn.disabled = false;
+  }
+}
+
+async function ewAccountRecheck(provider, accountId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api('/extension-workers/accounts/recheck', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, account_id: accountId }),
+    });
+    ewSay(`Recheck requested for ${accountId}. The extension will re-probe credits/plan on its next poll.`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not request recheck for ${accountId}: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function ewAccountCadence(provider, accountId, cadence, selectEl) {
+  if (selectEl) selectEl.disabled = true;
+  try {
+    await api('/extension-workers/accounts/cadence', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, account_id: accountId, cadence }),
+    });
+    ewSay(`Saved ${cadence} reset cadence for ${accountId}.`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not save cadence for ${accountId}: ${e.message}`, false);
+    if (selectEl) selectEl.disabled = false;
   }
 }
 

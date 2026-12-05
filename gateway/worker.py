@@ -2490,6 +2490,10 @@ def restart_can_resend(job: dict[str, Any]) -> bool:
     return definition is not None and getattr(definition, "kind", "") == KIND_STUDIO_HUB
 
 
+def _is_extension_provider(provider_id: str) -> bool:
+    return concurrency.is_extension_provider(provider_id)
+
+
 class Worker:
     """Dispatches due jobs to bounded concurrency, respecting three ceilings.
 
@@ -2797,6 +2801,8 @@ class Worker:
         the service count here is how a one-Mac site was told it had two transcription
         slots and then answered `MACHINE_BUSY`.
         """
+        if _is_extension_provider(provider_id):
+            return concurrency.extension_budget(provider_id)
         if provider_id == pools.POOL_PROVIDER_ID:
             return concurrency.pool_budget(pools.members(model_id))
         operation = _HUB_OPERATION_BY_MODALITY.get(modality, "")
@@ -2968,17 +2974,20 @@ class Worker:
         # the lock order note on `_budget_lock` makes that a deadlock, not a slow read.
         reads = self._admission_reads(job, provider_id)
         lane_budget = concurrency.lane_budget(modality)
-        fleet_job = provider_id.startswith(fleet.PROVIDER_PREFIX) and modality in concurrency.FLEET_LANES
+        fleet_job = provider_id.startswith(fleet.PROVIDER_PREFIX)
+        extension_job = _is_extension_provider(provider_id)
+        auto_scaled_job = fleet_job or extension_job
         with self._budget_lock:
-            # **A fleet job's share of the pool is the fleet itself (D3).** The owner's `global`
-            # bounds everything else; fleet work is bounded per group and model by `_room`, which
-            # adds up to the fleet's own published capacity however many Macs join.
-            if not fleet_job and self._not_fleet_in_flight() >= self._global_limit():
+            # Both Studio Hub fleet lanes and self-scaled Chrome-extension workers scale with live
+            # connected machines/accounts and do not compete for the cloud-only `global` pool.
+            if not auto_scaled_job and self._not_fleet_in_flight() >= self._global_limit():
                 return False
-            # An automatic lane is the sum of the groups' own totals, so `_room` already holds it;
-            # only an owner's number is a second, separate ceiling.
-            if lane_budget.source != concurrency.SOURCE_FLEET \
-                    and self._lane_in_flight.get(modality, 0) >= lane_budget.limit:
+            if extension_job:
+                if (lane_budget.source == concurrency.SOURCE_CURATED
+                        and self._lane_in_flight.get(modality, 0) >= lane_budget.limit):
+                    return False
+            elif (lane_budget.source != concurrency.SOURCE_FLEET
+                    and self._lane_in_flight.get(modality, 0) >= lane_budget.limit):
                 return False
             if self._job_room(job, provider_id, reads) <= 0:
                 return False
@@ -3024,11 +3033,13 @@ class Worker:
             return room, self._per_lane.get((provider_id, modality), 0), sent
 
     def _not_fleet_in_flight(self) -> int:
-        """Running jobs the owner's `global` bounds: everything but fleet-lane work at a location."""
-        fleet_jobs = sum(n for (provider_id, modality), n in self._per_lane.items()
-                         if provider_id.startswith(fleet.PROVIDER_PREFIX)
-                         and modality in concurrency.FLEET_LANES)
-        return sum(self._in_flight.values()) - fleet_jobs
+        """Running jobs the owner's `global` bounds: everything except self-scaled fleet & extensions."""
+        scaled_jobs = sum(
+            n for (provider_id, _modality), n in self._per_lane.items()
+            if provider_id.startswith(fleet.PROVIDER_PREFIX)
+            or _is_extension_provider(provider_id)
+        )
+        return sum(self._in_flight.values()) - scaled_jobs
 
     @staticmethod
     def _site_facts(provider_id: str) -> dict[str, Any]:

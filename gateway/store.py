@@ -30,6 +30,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -108,8 +109,47 @@ ACCOUNT_ACTIVITY_ELIGIBLE = frozenset({"idle", "waiting"})
 ACCOUNT_OBSERVATION_KEYS = frozenset({
     "provider", "account_id", "source", "observed_at", "connection", "sign_in", "readiness",
     "activity", "attention", "paused", "enabled", "next_eligible_at", "plan", "credit_buckets",
-    "balance", "reset_at", "gateway_enabled",
+    "balance", "reset_at", "gateway_enabled", "quota_cadence",
 })
+ACCOUNT_QUOTA_STATES = frozenset({"ok", "low", "exhausted"})
+ACCOUNT_QUOTA_CADENCES = frozenset({"daily", "weekly", "monthly", "manual", "unknown"})
+DEFAULT_ACCOUNT_CADENCE = {
+    "flow": "daily",
+    "elevenlabs_web": "monthly",
+    "elevenlabs": "monthly",
+    "fish": "monthly",
+}
+_EXTENSION_ACCOUNT_ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("quota_state", "TEXT NOT NULL DEFAULT 'ok'"),
+    ("quota_cadence", "TEXT NOT NULL DEFAULT 'unknown'"),
+    ("exhausted_at", "REAL"),
+    ("exhausted_reason", "TEXT"),
+    ("last_probe_at", "REAL"),
+    ("recheck_requested_at", "REAL"),
+    ("cadence_manual", "INTEGER NOT NULL DEFAULT 0"),
+)
+_EXTENSION_ACCOUNT_HISTORY_ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("quota_state", "TEXT"),
+    ("quota_cadence", "TEXT"),
+    ("exhausted_at", "REAL"),
+    ("exhausted_reason", "TEXT"),
+    ("event", "TEXT"),
+)
+
+
+def compute_fallback_reset(cadence: str, now: float) -> float:
+    """Estimate the next quota reset epoch when a provider omits `reset_at`."""
+    kind = str(cadence or "unknown").strip().lower()
+    if kind == "daily":
+        return float((int(now // 86400) + 1) * 86400)
+    if kind == "weekly":
+        return float(now + 7 * 86400)
+    if kind == "monthly":
+        dt = datetime.fromtimestamp(now, tz=timezone.utc)
+        year = dt.year + (1 if dt.month == 12 else 0)
+        month = 1 if dt.month == 12 else dt.month + 1
+        return datetime(year, month, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp()
+    return float(now + 86400)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -852,6 +892,8 @@ class JobStore:
         for table, columns in (
             ("render_staging", _RENDER_STAGING_ADDED_COLUMNS),
             ("render_delivery", _RENDER_DELIVERY_ADDED_COLUMNS),
+            ("extension_accounts", _EXTENSION_ACCOUNT_ADDED_COLUMNS),
+            ("extension_account_history", _EXTENSION_ACCOUNT_HISTORY_ADDED_COLUMNS),
         ):
             existing = {
                 row["name"]
@@ -1312,6 +1354,12 @@ class JobStore:
             if len(extra_json) > 16384:
                 raise ExtensionAccountRefused(
                     "ACCOUNT_INVALID", "extra observation fields exceed the 16 KiB limit")
+        cadence = cls._acc_text("quota_cadence", account.get("quota_cadence"), limit=32)
+        if cadence is not None and cadence not in ACCOUNT_QUOTA_CADENCES:
+            raise ExtensionAccountRefused(
+                "ACCOUNT_INVALID",
+                "quota_cadence must be daily, weekly, monthly, manual, or unknown",
+            )
         return {
             "provider": cls._acc_text("provider", account.get("provider"), limit=120,
                                       required=True),
@@ -1330,6 +1378,7 @@ class JobStore:
                                                account.get("next_eligible_at"),
                                                now=now, required=False, allow_future=True),
             "plan": cls._acc_text("plan", account.get("plan"), limit=120),
+            "quota_cadence": cadence,
             "credit_buckets_json": buckets_json,
             "balance": cls._acc_balance(account.get("balance"), now=now),
             "reset_at": cls._acc_epoch("reset_at", account.get("reset_at"), now=now,
@@ -1394,6 +1443,12 @@ class JobStore:
             "gateway_enabled": bool(data["gateway_enabled"]),
             "next_eligible_at": data["next_eligible_at"],
             "plan": data["plan"],
+            "quota_state": data.get("quota_state") or "ok",
+            "quota_cadence": data.get("quota_cadence") or "unknown",
+            "exhausted_at": data.get("exhausted_at"),
+            "exhausted_reason": data.get("exhausted_reason"),
+            "last_probe_at": data.get("last_probe_at"),
+            "recheck_requested_at": data.get("recheck_requested_at"),
             "credit_buckets": cls._acc_json(data.get("credit_buckets_json")),
             "balance": balance,
             "reset_at": data["reset_at"],
@@ -1427,6 +1482,11 @@ class JobStore:
             "enabled": None if data["profile_enabled"] is None else bool(data["profile_enabled"]),
             "next_eligible_at": data["next_eligible_at"],
             "plan": data["plan"],
+            "quota_state": data.get("quota_state"),
+            "quota_cadence": data.get("quota_cadence"),
+            "exhausted_at": data.get("exhausted_at"),
+            "exhausted_reason": data.get("exhausted_reason"),
+            "event": data.get("event"),
             "credit_buckets": cls._acc_json(data.get("credit_buckets_json")),
             "balance": balance,
             "reset_at": data["reset_at"],
@@ -1497,16 +1557,33 @@ class JobStore:
                 applied = (current is None or current["observed_at"] is None
                            or seen["observed_at"] > current["observed_at"])
                 balance_applied = False
+                seen_bal = seen["balance"]
+                default_cadence = DEFAULT_ACCOUNT_CADENCE.get(seen["provider"], "unknown")
                 if current is None:
-                    balance = seen["balance"] or {}
+                    cadence = seen["quota_cadence"] or default_cadence
+                    balance = seen_bal or {}
+                    quota_state = "ok"
+                    exhausted_at = None
+                    exhausted_reason = None
+                    reset_at = seen["reset_at"]
+                    last_probe_at = now if (seen_bal is not None or seen["plan"] is not None) else None
+                    event = None
+                    if seen_bal is not None and float(seen_bal["value"]) <= 0:
+                        quota_state = "exhausted"
+                        exhausted_at = now
+                        exhausted_reason = "balance_zero"
+                        reset_at = reset_at or compute_fallback_reset(cadence, now)
+                        event = "exhausted"
                     self._conn.execute(
                         "INSERT INTO extension_accounts "
                         "(provider, account_id, source, observed_at, received_at, updated_at, "
                         " connection, sign_in, readiness, activity, attention, paused, "
                         " profile_enabled, next_eligible_at, plan, credit_buckets_json, "
                         " extra_json, balance_value, balance_unit, balance_source, "
-                        " balance_observed_at, balance_received_at, reset_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        " balance_observed_at, balance_received_at, reset_at, "
+                        " quota_state, quota_cadence, exhausted_at, exhausted_reason, "
+                        " last_probe_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             seen["provider"], seen["account_id"], seen["source"],
                             seen["observed_at"], now, now, seen["connection"], seen["sign_in"],
@@ -1515,24 +1592,81 @@ class JobStore:
                             seen["credit_buckets_json"], seen["extra_json"],
                             balance.get("value"), balance.get("unit"), balance.get("source"),
                             balance.get("observed_at"), now if balance else None,
-                            seen["reset_at"],
+                            reset_at, quota_state, cadence, exhausted_at, exhausted_reason,
+                            last_probe_at,
                         ),
                     )
                 elif applied:
+                    cur_dict = dict(current)
+                    if cur_dict.get("cadence_manual"):
+                        cadence = cur_dict.get("quota_cadence") or default_cadence
+                    elif seen["quota_cadence"]:
+                        cadence = seen["quota_cadence"]
+                    elif (cur_dict.get("quota_cadence") or "unknown") != "unknown":
+                        cadence = cur_dict["quota_cadence"]
+                    else:
+                        cadence = default_cadence
+                    quota_state = cur_dict.get("quota_state") or "ok"
+                    exhausted_at = cur_dict.get("exhausted_at")
+                    exhausted_reason = cur_dict.get("exhausted_reason")
+                    recheck_requested_at = cur_dict.get("recheck_requested_at")
+                    last_probe_at = cur_dict.get("last_probe_at")
+                    if seen_bal is not None or seen["plan"] is not None:
+                        last_probe_at = now
+                    reset_at = seen["reset_at"] if seen["reset_at"] is not None else cur_dict.get("reset_at")
+                    event = None
+                    bal_val = float(seen_bal["value"]) if seen_bal is not None else None
+                    plan_upgraded = bool(
+                        seen["plan"] and cur_dict.get("plan")
+                        and seen["plan"] != cur_dict.get("plan")
+                    )
+                    if bal_val is not None and bal_val <= 0:
+                        if quota_state != "exhausted":
+                            event = "exhausted"
+                            exhausted_at = now
+                            exhausted_reason = "balance_zero"
+                        else:
+                            exhausted_at = exhausted_at or now
+                            exhausted_reason = exhausted_reason or "balance_zero"
+                        quota_state = "exhausted"
+                        reset_at = reset_at or compute_fallback_reset(cadence, now)
+                    elif quota_state == "exhausted":
+                        reset_passed = (
+                            reset_at is not None
+                            and now >= float(reset_at)
+                            and seen["sign_in"] == "signed_in"
+                            and (exhausted_at is None or float(reset_at) >= float(exhausted_at))
+                        )
+                        if bal_val is not None and bal_val > 0:
+                            event = "recovered_balance"
+                        elif plan_upgraded:
+                            event = "recovered_plan_upgrade"
+                        elif reset_passed:
+                            event = "recovered_reset"
+                        if event is not None:
+                            quota_state = "ok"
+                            exhausted_at = None
+                            exhausted_reason = None
+                            recheck_requested_at = None
+                            if reset_passed and seen["reset_at"] is None:
+                                reset_at = None
                     self._conn.execute(
                         "UPDATE extension_accounts SET source = ?, observed_at = ?, "
                         "received_at = ?, updated_at = ?, connection = ?, sign_in = ?, "
                         "readiness = ?, activity = ?, attention = ?, paused = ?, "
                         "profile_enabled = ?, next_eligible_at = ?, plan = ?, "
-                        "credit_buckets_json = ?, extra_json = ?, reset_at = ? "
+                        "credit_buckets_json = ?, extra_json = ?, reset_at = ?, "
+                        "quota_state = ?, quota_cadence = ?, exhausted_at = ?, "
+                        "exhausted_reason = ?, last_probe_at = ?, recheck_requested_at = ? "
                         "WHERE provider = ? AND account_id = ?",
                         (
                             seen["source"], seen["observed_at"], now, now, seen["connection"],
                             seen["sign_in"], seen["readiness"], seen["activity"],
                             seen["attention"], seen["paused"], seen["profile_enabled"],
                             seen["next_eligible_at"], seen["plan"], seen["credit_buckets_json"],
-                            seen["extra_json"], seen["reset_at"], seen["provider"],
-                            seen["account_id"],
+                            seen["extra_json"], reset_at, quota_state, cadence,
+                            exhausted_at, exhausted_reason, last_probe_at,
+                            recheck_requested_at, seen["provider"], seen["account_id"],
                         ),
                     )
                     balance = seen["balance"]
@@ -1547,6 +1681,14 @@ class JobStore:
                              balance["observed_at"], now, seen["provider"], seen["account_id"]),
                         )
                         balance_applied = True
+                else:
+                    cur_dict = dict(current)
+                    cadence = cur_dict.get("quota_cadence") or default_cadence
+                    quota_state = cur_dict.get("quota_state") or "ok"
+                    exhausted_at = cur_dict.get("exhausted_at")
+                    exhausted_reason = cur_dict.get("exhausted_reason")
+                    reset_at = cur_dict.get("reset_at")
+                    event = None
                 balance = seen["balance"] or {}
                 self._conn.execute(
                     "INSERT OR IGNORE INTO extension_account_history "
@@ -1554,8 +1696,8 @@ class JobStore:
                     " sign_in, readiness, activity, attention, paused, profile_enabled, "
                     " next_eligible_at, plan, credit_buckets_json, extra_json, balance_value, "
                     " balance_unit, balance_source, balance_observed_at, balance_received_at, "
-                    " reset_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " reset_at, quota_state, quota_cadence, exhausted_at, exhausted_reason, event) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         seen["provider"], seen["account_id"], seen["source"], seen["observed_at"],
                         now, seen["connection"], seen["sign_in"], seen["readiness"],
@@ -1563,7 +1705,8 @@ class JobStore:
                         seen["profile_enabled"], seen["next_eligible_at"], seen["plan"],
                         seen["credit_buckets_json"], seen["extra_json"], balance.get("value"),
                         balance.get("unit"), balance.get("source"), balance.get("observed_at"),
-                        now if balance else None, seen["reset_at"],
+                        now if balance else None, reset_at, quota_state, cadence,
+                        exhausted_at, exhausted_reason, event,
                     ),
                 )
                 # A newer balance after a known outcome is what reconciles the retained debit.
@@ -1749,12 +1892,12 @@ class JobStore:
                 # and the worker's page refuses the generation if the account cannot afford it. When a
                 # balance was observed it is still checked, and an over-quote is refused below.
                 balance_known = account["balance_value"] is not None
-                if balance_known and not self._acc_fresh(account["balance_observed_at"],
-                                                        account["balance_received_at"],
-                                                        now=now, max_age=max_age):
+                if quote["value"] > 0 and balance_known and not self._acc_fresh(
+                        account["balance_observed_at"], account["balance_received_at"],
+                        now=now, max_age=max_age):
                     raise ExtensionAccountRefused("ACCOUNT_BALANCE_STALE",
                                                   "the balance is older than max_age")
-                if balance_known and account["balance_unit"] != quote["unit"]:
+                if quote["value"] > 0 and balance_known and account["balance_unit"] != quote["unit"]:
                     raise ExtensionAccountRefused("ACCOUNT_BALANCE_UNIT",
                                                   "the quote unit does not match the balance unit")
                 held = self._conn.execute(
@@ -1970,6 +2113,43 @@ class JobStore:
                 return None
         return self._reservation_row(row)
 
+    def extension_account_release_unspent(self, worker_id: str, token_id: str,
+                                          worker_job_id: str) -> bool:
+        """Release a `reserved` (never spent / non-ambiguous) reservation so another worker can run the job."""
+        worker_id = self._acc_text("worker_id", worker_id, limit=120, required=True)
+        token_id = self._acc_text("token_id", token_id, limit=200, required=True)
+        worker_job_id = self._acc_text("worker_job_id", worker_job_id, limit=200, required=True)
+        canonical = self._extension_upstream_id(worker_id, worker_job_id)
+        now = time.time()
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                row = self._conn.execute(
+                    "SELECT * FROM extension_account_reservations "
+                    "WHERE worker_id = ? AND worker_job_id = ?",
+                    (worker_id, worker_job_id),
+                ).fetchone()
+                if row is None or not self._acc_token_allowed(worker_id, token_id, row["token_id"]):
+                    self._conn.rollback()
+                    return False
+                if row["state"] != "reserved":
+                    self._conn.rollback()
+                    return False
+                self._conn.execute(
+                    "DELETE FROM extension_account_reservations WHERE id = ?",
+                    (row["id"],),
+                )
+                self._conn.execute(
+                    "UPDATE jobs SET upstream_job_id = NULL, updated_at = ? "
+                    "WHERE id = ? AND upstream_job_id = ?",
+                    (now, row["job_id"], canonical),
+                )
+                self._conn.commit()
+                return True
+            except BaseException:
+                self._conn.rollback()
+                raise
+
     def extension_account_has_reservation(self, worker_id: str, worker_job_id: str) -> bool:
         """Whether any durable reservation exists for this worker job, regardless of token.
 
@@ -2152,8 +2332,180 @@ class JobStore:
             account["needs_reconciliation"] = bool(entry["counts"].get("held", 0))
             account["bindings"] = bound.get(key, [])
             account["workers"] = sorted(b["worker_id"] for b in account["bindings"])
+            reset_at = account.get("reset_at")
+            account["is_exhausted"] = bool(
+                account.get("quota_state") == "exhausted"
+                and (reset_at is None or now < float(reset_at))
+            )
             out.append(account)
         return out
+
+    def extension_account_mark_exhausted(
+        self,
+        provider: str,
+        account_id: str,
+        *,
+        reason: str = "quota_exceeded",
+        reset_at: float | None = None,
+        cadence: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Persist reactive or probed quota exhaustion + reset window for `(provider, account_id)`."""
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        provider = self._acc_text("provider", provider, limit=120, required=True)
+        account_id = self._acc_text("account_id", account_id, limit=200, required=True)
+        reason_clean = self._acc_text("reason", reason, limit=200) or "quota_exceeded"
+        if cadence is not None and cadence not in ACCOUNT_QUOTA_CADENCES:
+            raise ExtensionAccountRefused("ACCOUNT_INVALID", "invalid quota_cadence")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM extension_accounts WHERE provider = ? AND account_id = ?",
+                (provider, account_id),
+            ).fetchone()
+            if row is None:
+                return None
+            cur = dict(row)
+            eff_cadence = (
+                cadence
+                or (cur.get("quota_cadence") if (cur.get("quota_cadence") or "unknown") != "unknown" else None)
+                or DEFAULT_ACCOUNT_CADENCE.get(provider, "unknown")
+            )
+            eff_reset = reset_at if reset_at is not None else (cur.get("reset_at") or compute_fallback_reset(eff_cadence, ts))
+            if eff_reset <= ts:
+                eff_reset = compute_fallback_reset(eff_cadence, ts)
+            exhausted_at = cur.get("exhausted_at") if cur.get("quota_state") == "exhausted" and cur.get("exhausted_at") else ts
+            self._conn.execute(
+                "UPDATE extension_accounts SET quota_state = 'exhausted', quota_cadence = ?, "
+                "exhausted_at = ?, exhausted_reason = ?, reset_at = ?, updated_at = ? "
+                "WHERE provider = ? AND account_id = ?",
+                (eff_cadence, exhausted_at, reason_clean, eff_reset, ts, provider, account_id),
+            )
+            self._conn.execute(
+                "INSERT OR IGNORE INTO extension_account_history "
+                "(provider, account_id, source, observed_at, received_at, connection, "
+                " sign_in, readiness, activity, attention, paused, profile_enabled, "
+                " next_eligible_at, plan, credit_buckets_json, extra_json, balance_value, "
+                " balance_unit, balance_source, balance_observed_at, balance_received_at, "
+                " reset_at, quota_state, quota_cadence, exhausted_at, exhausted_reason, event) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'exhausted', ?, ?, ?, 'exhausted')",
+                (
+                    provider, account_id, cur.get("source"), ts, ts, cur.get("connection"),
+                    cur.get("sign_in"), cur.get("readiness"), cur.get("activity"),
+                    cur.get("attention"), cur.get("paused"), cur.get("profile_enabled"),
+                    cur.get("next_eligible_at"), cur.get("plan"), cur.get("credit_buckets_json"),
+                    cur.get("extra_json"), cur.get("balance_value"), cur.get("balance_unit"),
+                    cur.get("balance_source"), cur.get("balance_observed_at"),
+                    cur.get("balance_received_at"), eff_reset, eff_cadence,
+                    exhausted_at, reason_clean,
+                ),
+            )
+            updated = self._conn.execute(
+                "SELECT * FROM extension_accounts WHERE provider = ? AND account_id = ?",
+                (provider, account_id),
+            ).fetchone()
+            self._conn.commit()
+        return self._account_row(updated)
+
+    def extension_account_set_cadence(
+        self, provider: str, account_id: str, cadence: str, *, now: float | None = None
+    ) -> dict[str, Any] | None:
+        """Set explicit quota reset cadence (`daily` / `weekly` / `monthly` / `manual`)."""
+        provider = self._acc_text("provider", provider, limit=120, required=True)
+        account_id = self._acc_text("account_id", account_id, limit=200, required=True)
+        clean = self._acc_text("cadence", cadence, limit=32, required=True)
+        if clean not in ACCOUNT_QUOTA_CADENCES:
+            raise ExtensionAccountRefused(
+                "ACCOUNT_INVALID",
+                "quota_cadence must be daily, weekly, monthly, manual, or unknown",
+            )
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM extension_accounts WHERE provider = ? AND account_id = ?",
+                (provider, account_id),
+            ).fetchone()
+            if row is None:
+                return None
+            cur = dict(row)
+            eff_reset = cur.get("reset_at")
+            if cur.get("quota_state") == "exhausted":
+                eff_reset = compute_fallback_reset(clean, float(cur.get("exhausted_at") or ts))
+            self._conn.execute(
+                "UPDATE extension_accounts SET quota_cadence = ?, cadence_manual = 1, "
+                "reset_at = ?, updated_at = ? WHERE provider = ? AND account_id = ?",
+                (clean, eff_reset, ts, provider, account_id),
+            )
+            updated = self._conn.execute(
+                "SELECT * FROM extension_accounts WHERE provider = ? AND account_id = ?",
+                (provider, account_id),
+            ).fetchone()
+            self._conn.commit()
+        return self._account_row(updated)
+
+    def extension_account_request_recheck(
+        self, provider: str, account_id: str, *, now: float | None = None
+    ) -> dict[str, Any] | None:
+        """Stamp `recheck_requested_at` so the extension probes balance/plan immediately."""
+        provider = self._acc_text("provider", provider, limit=120, required=True)
+        account_id = self._acc_text("account_id", account_id, limit=200, required=True)
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        with self._lock:
+            result = self._conn.execute(
+                "UPDATE extension_accounts SET recheck_requested_at = ?, updated_at = ? "
+                "WHERE provider = ? AND account_id = ?",
+                (ts, ts, provider, account_id),
+            )
+            if result.rowcount != 1:
+                self._conn.commit()
+                return None
+            updated = self._conn.execute(
+                "SELECT * FROM extension_accounts WHERE provider = ? AND account_id = ?",
+                (provider, account_id),
+            ).fetchone()
+            self._conn.commit()
+        return self._account_row(updated)
+
+    def extension_account_quota_status(
+        self, provider: str, account_id: str, *, now: float | None = None
+    ) -> dict[str, Any]:
+        """Return persisted quota state + whether quota is currently exhausted."""
+        provider = self._acc_text("provider", provider, limit=120, required=True)
+        account_id = self._acc_text("account_id", account_id, limit=200, required=True)
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT quota_state, quota_cadence, exhausted_at, exhausted_reason, "
+                "reset_at, last_probe_at, recheck_requested_at "
+                "FROM extension_accounts WHERE provider = ? AND account_id = ?",
+                (provider, account_id),
+            ).fetchone()
+        if row is None:
+            return {
+                "quota_state": "ok",
+                "quota_cadence": DEFAULT_ACCOUNT_CADENCE.get(provider, "unknown"),
+                "exhausted_at": None,
+                "exhausted_reason": None,
+                "reset_at": None,
+                "last_probe_at": None,
+                "recheck_requested_at": None,
+                "is_exhausted": False,
+            }
+        data = dict(row)
+        reset_at = data.get("reset_at")
+        is_exhausted = bool(
+            (data.get("quota_state") or "ok") == "exhausted"
+            and (reset_at is None or ts < float(reset_at))
+        )
+        return {
+            "quota_state": data.get("quota_state") or "ok",
+            "quota_cadence": data.get("quota_cadence") or DEFAULT_ACCOUNT_CADENCE.get(provider, "unknown"),
+            "exhausted_at": data.get("exhausted_at"),
+            "exhausted_reason": data.get("exhausted_reason"),
+            "reset_at": reset_at,
+            "last_probe_at": data.get("last_probe_at"),
+            "recheck_requested_at": data.get("recheck_requested_at"),
+            "is_exhausted": is_exhausted,
+        }
 
     def extension_account_history(self, provider: str, account_id: str, *,
                                   limit: int = 100) -> list[dict[str, Any]]:

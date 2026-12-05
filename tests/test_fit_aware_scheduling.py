@@ -381,21 +381,22 @@ class AutomaticFleetLanesTest(_Case):
 
     def test_the_settings_view_says_automatic_with_the_effective_number(self) -> None:
         self.sites = [_site("a", op_total=7)]
-        rows = {r["lane"]: r for r in concurrency.settings_view([], {}, lane_names=["tts", "chat"])["lanes"]["rows"]}
+        rows = {r["lane"]: r for r in concurrency.settings_view([], {}, lane_names=["tts", "chat", "embeddings"])["lanes"]["rows"]}
         self.assertTrue(rows["tts"]["automatic"])
+        self.assertTrue(rows["chat"]["automatic"])
         self.assertEqual((rows["tts"]["limit"], rows["tts"]["stated"]), (7, None))
-        self.assertFalse(rows["chat"]["automatic"])
+        self.assertFalse(rows["embeddings"]["automatic"])
 
 
 class LegacyAndOverrideTest(_Case):
-    settings = {"global": 2, "lanes": {"tts": 50, "image": 3, "chat": 50},
+    settings = {"global": 2, "lanes": {"tts": 50, "image": 3, "embeddings": 50},
                 "providers": {"fal-ai": {"limit": 10}}}
 
     def test_the_old_shipped_50_reads_as_not_set_only_on_fleet_lanes(self) -> None:
         self.sites = [_site("a", op_total=56)]
         self.assertEqual(concurrency.lane_budget("tts").source, concurrency.SOURCE_FLEET)
         self.assertEqual(concurrency.lane_budget("tts").limit, 56)
-        self.assertEqual((concurrency.lane_budget("chat").limit, concurrency.lane_budget("chat").source),
+        self.assertEqual((concurrency.lane_budget("embeddings").limit, concurrency.lane_budget("embeddings").source),
                          (50, concurrency.SOURCE_CURATED))
 
     def test_an_owner_number_caps_the_fleet_lane(self) -> None:

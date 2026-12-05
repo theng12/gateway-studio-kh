@@ -10,6 +10,13 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.325 — 2026-12-05
+
+- **Automatic concurrency scaling across all Studio Hub fleet modalities and Chrome extension workers:** Expanded `FLEET_LANES` to cover `chat` and `video` alongside `tts`, `image`, `music`, and `transcription`, scaled `story-studio-image` / `story-studio-video` / `story-studio-audio` automatically from live ready browser workers (`extension_budget`), exempted both Hub fleet lanes and extension workers from the cloud-only `DEFAULT_GLOBAL = 4` ceiling, and published live capacity into `constants.admission()` and `/v1/models` (`provider_submit_concurrency`).
+- **Persistent SQLite quota, exhaustion & reset tracker:** Added durable `quota_state`, `quota_cadence` (`daily` / `weekly` / `monthly` / `manual`), `exhausted_at`, `exhausted_reason`, and `recheck_requested_at` tracking to `extension_accounts` & `extension_account_history`. Automatically skips exhausted accounts for paid jobs until reset, balance top-up, or plan upgrade, keeps `0 cr` Flow `BELUGA` image jobs runnable while exhausted, switches exhausted accounts to 12-hour background probing, re-queues failed `limit: true` jobs to healthy workers automatically, and adds quota status, reset cadence controls, and a **Recheck** button to the Workers panel.
+
+---
+
 ## 0.2.324 — 2026-12-05
 
 - **Flow `BELUGA` 16-reference support (`reference_asset_ids`) & 60-minute asset caching.** Enabled `reference_asset_ids` on Flow browser-extension image lanes (`story-studio-image::BELUGA`, `HARBOR_SEAL`) with `supports_reference_images: true`, `min_reference_images: 1`, live-measured `max_reference_images: 16`, `aspect_ratios: ["16:9", "9:16"]`, `operations: ["text-to-image", "image-to-image"]`, and a 60-minute sliding TTL in `POST /v1/images/source-images` for multi-beat production scripts.

@@ -400,11 +400,13 @@ class ChromeExtensionBackend:
 
     def _follow(self, request: BackendRequest, job: ew.WorkerJob) -> BackendResult:
         offered = time.time()
-        checkpointed = False
+        checkpointed_owner: str | None = None
         while True:
             job.changed.wait(_POLL_SECONDS)
             job.changed.clear()
             if job.state == "pending":
+                if checkpointed_owner is not None:
+                    checkpointed_owner = None
                 if request.cancelled is not None and request.cancelled() and ew.broker.withdraw(job):
                     raise BackendError("cancelled before a worker took it", code="CANCELLED",
                                        upstream_accepted=False)
@@ -412,11 +414,12 @@ class ChromeExtensionBackend:
                     raise BackendError("no browser worker took this job; nothing was sent",
                                        code="WORKER_OFFLINE", retryable=True, upstream_accepted=False)
                 continue
-            if not checkpointed:
+            current_owner = ew.upstream_id(job.owner or "", job.job_id)
+            if checkpointed_owner != current_owner:
                 # Before anything else: from here the worker may spend credits on it.
                 if request.checkpoint is not None:
-                    request.checkpoint(ew.upstream_id(job.owner or "", job.job_id))
-                checkpointed = True
+                    request.checkpoint(current_owner)
+                checkpointed_owner = current_owner
             if job.state == "succeeded":
                 return BackendResult(content=job.content, media_type=job.media_type,
                                      payload={"worker_id": job.owner})

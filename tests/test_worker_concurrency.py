@@ -458,7 +458,7 @@ class LaneBudgetsTest(unittest.TestCase):
         self._settings({})
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("GATEWAY_LANE_CONCURRENCY", None)
-            budget = concurrency.lane_budget("chat")
+            budget = concurrency.lane_budget("embeddings")
         self.assertEqual(budget.limit, concurrency.global_limit())
         self.assertEqual(budget.source, "gateway")
 

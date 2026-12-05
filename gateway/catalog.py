@@ -2479,7 +2479,13 @@ class Catalog:
 
         membership = tuple((pool["name"], tuple(pool["members"]))
                            for pool in pools.pools() if pools.modality_of(pool) == "chat")
-        return tuple(sorted(parts)), tuple(sorted(fleet.usable_location_ids())), membership
+        try:
+            from . import concurrency as _conc
+
+            ext_cap = tuple(sorted(_conc.extension_capacity_by_modality().items()))
+        except Exception:  # noqa: BLE001
+            ext_cap = ()
+        return tuple(sorted(parts)), tuple(sorted(fleet.usable_location_ids())), membership, ext_cap
 
     def rebuild(self, *, force: bool = False) -> None:
         signature = self._current_signature()
@@ -2517,7 +2523,8 @@ class Catalog:
         # has no Mac for that model (see `states_no_mac`); a second walk per row would be the
         # per-model cost this cache exists to avoid.
         location_rows = {str(r.get("id")): r for r in fleet.snapshot(allow_stale=True).get("locations") or []}
-        slots = {m: _slots_by_location(m) for m in ("tts", "image")}
+        slots = {m: _slots_by_location(m) for m in ("chat", "image", "video", "tts", "transcription", "music")}
+        from . import concurrency as _conc
         contributed: dict[str, float] = {}
         for modality in MODALITIES:
             # One row per model, however many locations offer it. A location is a
@@ -2546,6 +2553,8 @@ class Catalog:
                 )
                 if modality in slots and definition.kind == KIND_STUDIO_HUB:
                     row["provider_submit_concurrency"] = slots[modality].get(definition.id) or None
+                elif _conc.is_extension_provider(definition.id):
+                    row["provider_submit_concurrency"] = _conc.extension_budget(definition.id).limit
                 # **The publisher's number and ours, side by side and never merged.**
                 # `max_output_tokens` above stays exactly what the producer states;
                 # `measured` is this gateway's own record of what the lane has really
