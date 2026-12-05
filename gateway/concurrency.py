@@ -90,6 +90,7 @@ FLEET_LANES: dict[str, str] = {
     "music": "music.generation",
     "transcription": "audio.transcription",
     "video": "video.generation",
+    "upscale": "image.upscale",
 }
 
 EXTENSION_PROVIDER_KINDS: dict[str, str] = {
@@ -772,6 +773,20 @@ def live_capacity(*, worker: Any = None, rows: list[dict[str, Any]] | None = Non
                 entry["by_modality"][modality] = budget.limit
             else:
                 entry["by_modality"][modality] = None
+        by_op = ((row.get("capacity") or {}).get("by_operation") or {}) if isinstance(row, dict) else {}
+        if _is_hub_provider(provider_id) and isinstance(by_op, dict) and "image.upscale" in by_op:
+            up_reading = hub_slot_reading(row, "image.upscale")
+            up_free = up_reading.get("free")
+            if up_free is None and not up_reading.get("unstated"):
+                up_free = up_reading.get("ceiling")
+            up_budget = hub_budget(
+                up_free, operation="image.upscale",
+                stated=stated_provider_limit(provider_id),
+                ceiling=up_reading.get("ceiling"),
+                reachable=reachable,
+            )
+            per_modality["upscale"] = per_modality.get("upscale", 0) + up_budget.limit
+            entry["by_modality"]["upscale"] = up_budget.limit
         locations.append(entry)
     total = sum(per_modality.values())
     pool = global_budget()

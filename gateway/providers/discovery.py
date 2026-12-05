@@ -519,6 +519,7 @@ _HUB_ENGINE_MODALITY = {
     # The Hub's own engine->worker table, and the one the brief names.
     "music-mlx": "music",
     "subtitle-mlx": "transcription",
+    "upscale-torch": "upscale",
     # No video engine here. A local video engine the Hub no longer ships is absent from this
     # table, so a package that still names one and states no modality of its own is reported as
     # unrecognised rather than offered. A video model the Hub states a modality for is still
@@ -565,6 +566,8 @@ _HUB_STATED_MODALITY = {
     "embeddings": "embeddings",
     # Hub 0.6.166: image analysis (engine `vision-mlx`): depth, subject, points, segments.
     "vision": "vision",
+    # Local Apple Silicon MPS upscaler (engine `upscale-torch`): Real-ESRGAN image & video.
+    "upscale": "upscale",
     "text": "chat",
     "llm": "chat",
 }

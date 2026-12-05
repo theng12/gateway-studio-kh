@@ -397,6 +397,32 @@ class PersistentQuotaAndFailoverTests(unittest.TestCase):
                         if a["account_id"] == "flow.107159")
         self.assertFalse(repaired["needs_reconciliation"])
 
+    def test_extension_account_available_returns_tuple_when_held_reservation_exists(self) -> None:
+        _, headers_free, obs_free = self._setup_worker("free-flow-1", "all", "flow", "flow.free.1")
+        held_job = ew.broker.offer("image", {"kind": "image", "prompt": "held check", "modelKey": "BELUGA", "provider": "flow"})
+        q_free = {
+            "provider": "flow", "accountId": "flow.free.1",
+            "payloadSha256": ea.payload_sha256(held_job.payload), "value": 0,
+            "unit": "credits", "source": "flow.image.free", "observedAt": iso(),
+        }
+        self.assertEqual(
+            self.local.post("/api/workers/claim", headers=headers_free,
+                            json={"workerId": "free-flow-1", "kind": "all", "account": obs_free, "quote": q_free}).status_code,
+            200,
+        )
+        runtime.store.fail(held_job.gateway_job_id, code="PROVIDER_SUBMISSION_UNCERTAIN", detail="timeout", recovery_state="unknown_outcome")
+        self.assertEqual(
+            self.local.post(f"/api/workers/jobs/{held_job.job_id}/fail", headers=headers_free,
+                            json={"error": "timeout", "ambiguous": True}).status_code,
+            200,
+        )
+        blocked, available = runtime.store.extension_account_available(
+            "free-flow-1", "flow", "flow.free.1",
+            quote_unit="credits", now=time.time(), max_age=60,
+        )
+        self.assertTrue(blocked)
+        self.assertIsNone(available)
+
 
 if __name__ == "__main__":
     unittest.main()

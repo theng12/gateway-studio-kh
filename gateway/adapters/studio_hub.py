@@ -3087,6 +3087,116 @@ def _generate_vision(request: BackendRequest) -> BackendResult:
                                   "response_bytes": response.num_bytes_downloaded or len(response.content)})
 
 
+UPSCALE_TIMEOUT_S = 1800.0
+
+
+def _generate_upscale(request: BackendRequest) -> BackendResult:
+    """One still-image or video-clip upscale on a Hub location's ``upscale-torch`` worker."""
+    base = _resolve_base(request)
+    params = dict(request.params or {})
+    machine = str(params.get("machine") or "").strip()
+    path = (
+        "/studio/upscale/v1/upscale"
+        if not machine or machine.lower() == "local"
+        else f"/api/hub/fleet/nodes/{quote(machine, safe='')}/upscale"
+    )
+    upload_path = str(params.get("_upscale_input_path") or "").strip()
+    filename = str(params.get("filename") or "input.bin").strip() or "input.bin"
+    input_ctype = str(params.get("input_content_type") or "application/octet-stream")
+    forward_fields = {}
+    if request.model_id:
+        forward_fields["model"] = request.model_id
+    for key in ("media_type", "preset", "target_width", "target_height", "scale", "fp16",
+                "tile_size", "tile_pad", "output_format"):
+        val = params.get(key)
+        if val is not None and val != "":
+            forward_fields[key] = str(val).lower() if isinstance(val, bool) else str(val)
+    forward_fields["response_format"] = "binary"
+
+    try:
+        if upload_path and Path(upload_path).is_file():
+            raw_bytes = Path(upload_path).read_bytes()
+            response = httpx.post(
+                base + path,
+                data=forward_fields,
+                files={"file": (filename, raw_bytes, input_ctype)},
+                headers=_headers(request),
+                timeout=httpx.Timeout(UPSCALE_TIMEOUT_S, connect=5.0),
+            )
+        else:
+            json_body = {
+                key: params[key]
+                for key in (
+                    "media_type", "preset", "target_width", "target_height", "scale",
+                    "fp16", "tile_size", "tile_pad", "output_format", "input_url", "url",
+                    "input_base64", "image_base64", "video_base64",
+                )
+                if params.get(key) is not None
+            }
+            if request.model_id:
+                json_body["model"] = request.model_id
+            json_body["response_format"] = "binary"
+            response = httpx.post(
+                base + path,
+                content=json.dumps(json_body).encode(),
+                headers={**_headers(request), "Content-Type": "application/json"},
+                timeout=httpx.Timeout(UPSCALE_TIMEOUT_S, connect=5.0),
+            )
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise BackendError(
+            f"could not reach Hub at {base} ({type(exc).__name__})",
+            code="LOCATION_UNREACHABLE",
+            retryable=True,
+            upstream_accepted=False,
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise BackendError(
+            f"Hub upscale failed ({type(exc).__name__})",
+            code="SITE_CAPACITY_UNAVAILABLE",
+            retryable=True,
+            recovery=_sync_recovery(base, exc),
+        ) from exc
+
+    if response.status_code == 422:
+        raise BackendError(
+            "the Hub refused the upscale request: "
+            + (_hub_refusal_reason(response) or response.text[:300]),
+            code="INVALID_REQUEST",
+            status=422,
+            retryable=False,
+            upstream_accepted=False,
+        )
+    if response.status_code in (404, 405) and not _hub_refusal_code(response):
+        raise BackendError(
+            f"its Studio Hub has no upscale route or model {request.model_id} (HTTP {response.status_code})",
+            code="LOCATION_NOT_READY",
+            status=response.status_code,
+            retryable=True,
+            upstream_accepted=False,
+        )
+    if response.status_code >= 400:
+        code = _hub_refusal_code(response)
+        raise BackendError(
+            _refusal_sentence(code, response)
+            if code
+            else f"refused it (HTTP {response.status_code}): {response.text[:200]}",
+            code="LOCATION_NOT_READY",
+            status=response.status_code,
+            retryable=True,
+            upstream_accepted=False,
+        )
+
+    out_media = str(response.headers.get("content-type") or "image/png").split(";")[0].strip()
+    meta: dict[str, Any] = {}
+    raw_meta = response.headers.get("x-upscale-meta")
+    if raw_meta:
+        try:
+            meta = json.loads(raw_meta)
+        except ValueError:
+            meta = {}
+    return BackendResult(content=response.content, media_type=out_media, payload=meta)
+
+
 class StudioHubBackend:
     def generate(self, request: BackendRequest) -> BackendResult:
         if request.modality == "chat":
@@ -3095,6 +3205,8 @@ class StudioHubBackend:
             return _generate_embeddings(request)
         if request.modality == "vision":
             return _generate_vision(request)
+        if request.modality == "upscale":
+            return _generate_upscale(request)
         if request.modality in {"image", "tts", "music", "video"}:
             return _generate_image_or_voice(request)
         if request.modality == "transcription":

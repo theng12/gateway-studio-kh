@@ -716,3 +716,94 @@ class FreeAndConnectionStateTests(AccountWorkersTests):
         job3 = ew.broker.offer("video", {"kind": "video", "prompt": "clip 3"})
         self.assertEqual(claim("ly38363638", paid_tok, paid_acc, 980.0, job3, 20).status_code, 200)
 
+    def test_paid_worker_shares_free_flow_images_while_deferring_video_and_priced_images(self):
+        self._pair_ready("worker-free", "free-acct", credits=50.0, tier="free")
+        paid_tok, paid_acc = self._pair_ready("ly38363638", "pro-acct", credits=1000.0, tier="paid")
+
+        def claim(body_quote=None):
+            obs = observed_account(accountId=paid_acc,
+                                   balance={"value": 1000.0, "unit": "credits",
+                                            "source": "fixture.balance", "observedAt": iso()})
+            body = {"workerId": "ly38363638", "kind": "all", "account": obs}
+            if body_quote is not None:
+                body["quote"] = body_quote
+            return self.client.post("/api/workers/claim", headers=self.auth(paid_tok), json=body)
+
+        # Unquoted Flow image (`BELUGA`) is offered to Paid overflow for quoting (`200 quoteRequired`)
+        img_job = ew.broker.offer("image", {"kind": "image", "provider": "flow", "prompt": "beluga frame"})
+        preview = claim()
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()["quoteRequired"]["job"]["prompt"], "beluga frame")
+
+        # When quoted at 0 credits, Paid claims immediately alongside Free!
+        claimed = claim(self.quote(img_job, accountId=paid_acc, value=0))
+        self.assertEqual(claimed.status_code, 200, claimed.text)
+        self.assertEqual(claimed.json()["job"]["jobId"], img_job.job_id)
+
+        # Complete free image so Paid is idle again.
+        self.assertEqual(self.client.post(f"/api/workers/jobs/{img_job.job_id}/result",
+                                          headers=self.auth(paid_tok),
+                                          files={"file": ("frame.png", b"png", "image/png")},
+                                          data={"mediaType": "image/png"}).status_code, 200)
+
+        # Priced Flow image (>0 cr) still defers to ready Free worker.
+        priced_img = ew.broker.offer("image", {"kind": "image", "provider": "flow", "prompt": "priced img"})
+        preview_img = claim()
+        self.assertEqual(preview_img.status_code, 200)
+        self.assertEqual(claim(self.quote(priced_img, accountId=paid_acc, value=10)).status_code, 204)
+
+        # Unquoted video still defers immediately to ready Free worker.
+        ew.broker.offer("video", {"kind": "video", "provider": "flow", "prompt": "paid vid"})
+        self.assertEqual(claim().status_code, 204)
+
+    def test_pacing_cooldown_until_holds_free_images_and_paid_videos_until_expired(self):
+        tok, acct = self._pair_ready("worker-paced", "paced-acct", credits=100.0)
+
+        def report_and_claim(job_obj, quote_val: float, *, next_eligible: float, pacing_until: float):
+            obs = observed_account(
+                accountId=acct,
+                balance={"value": 100.0, "unit": "credits", "source": "fixture.balance", "observedAt": iso()},
+                nextEligibleAt=iso(next_eligible),
+                pacingCooldownUntil=iso(pacing_until),
+            )
+            self.assertEqual(
+                self.client.post("/api/workers/telemetry", headers=self.auth(tok),
+                                 json={"workerId": "worker-paced", "kind": "all", "account": obs}).status_code,
+                200,
+            )
+            return self.client.post(
+                "/api/workers/claim",
+                headers=self.auth(tok),
+                json={
+                    "workerId": "worker-paced",
+                    "kind": "all",
+                    "account": obs,
+                    "quote": self.quote(job_obj, accountId=acct, value=quote_val),
+                },
+            )
+
+        free_img = ew.broker.offer("image", {"kind": "image", "provider": "flow", "prompt": "cooled img"})
+        self.assertEqual(
+            report_and_claim(free_img, 0, next_eligible=time.time() + 1000, pacing_until=time.time() + 60).status_code,
+            204,
+        )
+        self.assertEqual(free_img.state, "pending")
+
+        paid_vid = ew.broker.offer("video", {"kind": "video", "provider": "flow", "prompt": "cooled vid"})
+        self.assertEqual(
+            report_and_claim(paid_vid, 10, next_eligible=time.time() + 1000, pacing_until=time.time() + 60).status_code,
+            204,
+        )
+        self.assertEqual(paid_vid.state, "pending")
+
+        # Once pacingCooldownUntil has elapsed, nextEligibleAt alone still lets 0-cr image run,
+        # while paid video waits for nextEligibleAt.
+        self.assertEqual(
+            report_and_claim(paid_vid, 10, next_eligible=time.time() + 1000, pacing_until=time.time() - 1).status_code,
+            204,
+        )
+        self.assertEqual(
+            report_and_claim(free_img, 0, next_eligible=time.time() + 1000, pacing_until=time.time() - 1).status_code,
+            200,
+        )
+

@@ -124,6 +124,11 @@ def worker_state(value: Any, *, now: float) -> dict:
     project = value.get("projectId")
     result["project"] = project if isinstance(project, str) and project.strip() and len(project) <= 120 else None
     result["next_eligible_at"] = timestamp(value["nextEligibleAt"], now=now, future=True) if value.get("nextEligibleAt") is not None else None
+    result["pacing_cooldown_until"] = (
+        timestamp(value["pacingCooldownUntil"], now=now, future=True)
+        if value.get("pacingCooldownUntil") is not None
+        else None
+    )
     revision = value.get("controlRevision")
     if revision is not None and (not isinstance(revision, str) or not _ID.fullmatch(revision)):
         raise ValueError("controlRevision must echo the Gateway control revision or be null")

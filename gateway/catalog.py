@@ -61,7 +61,7 @@ REBUILD_TTL_S = 20.0
 REFRESH_EVERY_S = 1.0
 STALE_AFTER_MS = 30 * 60 * 1000
 
-MODALITIES = ("chat", "image", "video", "tts", "transcription", "music", "embeddings", "vision")
+MODALITIES = ("chat", "image", "video", "tts", "transcription", "music", "embeddings", "vision", "upscale")
 
 # Which field carries the serving provider, per modality.
 #
@@ -85,6 +85,7 @@ _PROVIDER_FIELD = {
     "music": "provider_name",
     "embeddings": "provider_name",
     "vision": "provider_name",
+    "upscale": "provider_name",
 }
 
 #: Extra aliases published alongside `provider_name`, for readers that already
@@ -108,6 +109,7 @@ _CAPABILITY_MODALITY = {
     "music": "audio",
     "embeddings": "text",
     "vision": "image",
+    "upscale": "image",
 }
 _CAPABILITY_OPERATION = {
     "chat": "chat.response",
@@ -122,6 +124,7 @@ _CAPABILITY_OPERATION = {
     # Image analysis (Hub 0.6.166 `vision-mlx`): likewise outside Story's legacy vocabulary; use
     # `/v1/vision/models` and `/v1/vision/analyze`.
     "vision": "image.analysis",
+    "upscale": "image.upscale",
 }
 
 #: The cloud fallback ratio list, and **only** that: a `studio_hub` row builds its own
@@ -2047,6 +2050,21 @@ def _vision_row(model_id: str, definition: ProviderDefinition, model: dict[str, 
             "default": (model.get("raw") or {}).get("default") is True}
 
 
+def _upscale_row(model_id: str, definition: ProviderDefinition, model: dict[str, Any]) -> dict[str, Any]:
+    """A neural upscaler row (`upscale-torch`): supported media types, presets, and default flag."""
+    raw = model.get("raw") or {}
+    contract = raw.get("lane_contract") if isinstance(raw.get("lane_contract"), dict) else {}
+    presets = raw.get("presets") or contract.get("presets") or ["1080p", "1440p", "4k"]
+    media_types = raw.get("media_types") or contract.get("media_types") or ["image", "video"]
+    return {
+        "kind": "upscale",
+        "capabilities": ["image-upscale", "video-upscale"],
+        "presets": [str(p) for p in presets] if isinstance(presets, list) else ["1080p", "1440p", "4k"],
+        "media_types": [str(m) for m in media_types] if isinstance(media_types, list) else ["image", "video"],
+        "default": raw.get("default") is True,
+    }
+
+
 def _music_row(model_id: str, definition: ProviderDefinition, model: dict[str, Any]) -> dict[str, Any]:
     """A music lane row.
 
@@ -2149,6 +2167,7 @@ _ROW_BUILDERS = {
     "music": _music_row,
     "embeddings": _embeddings_row,
     "vision": _vision_row,
+    "upscale": _upscale_row,
 }
 
 
@@ -2523,7 +2542,7 @@ class Catalog:
         # has no Mac for that model (see `states_no_mac`); a second walk per row would be the
         # per-model cost this cache exists to avoid.
         location_rows = {str(r.get("id")): r for r in fleet.snapshot(allow_stale=True).get("locations") or []}
-        slots = {m: _slots_by_location(m) for m in ("chat", "image", "video", "tts", "transcription", "music")}
+        slots = {m: _slots_by_location(m) for m in ("chat", "image", "video", "tts", "transcription", "music", "upscale")}
         from . import concurrency as _conc
         contributed: dict[str, float] = {}
         for modality in MODALITIES:

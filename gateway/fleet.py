@@ -6023,6 +6023,7 @@ HUB_OPERATION_BY_MODALITY = {
     "tts": "voice.tts",
     "transcription": "audio.transcription",
     "video": "video.generation",
+    "upscale": "image.upscale",
 }
 
 #: The old private name, kept so a reader following a stale note still lands here.

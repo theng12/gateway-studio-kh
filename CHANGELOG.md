@@ -10,6 +10,11 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.327 — 2026-12-05
+
+- **Hub Neural Upscaler routing & `/v1/upscale` API:** Exposes Hub Studio KH Apple Silicon MPS upscalers (`RealESRGAN_x4plus_anime_6B` and `RealESRGAN_x4plus`) across `/v1/models`, `/v1/upscale/models`, and fleet lane scheduling (`image.upscale`), with durable `POST /v1/upscale`, status, download, and cancel routes plus Admin Models grouping.
+- **Share `0 cr` Flow images across all workers & enforce pacing/error-7 cooldown:** Allows `Pro (overflow)` workers to quote and immediately share `0 cr` Flow `image` (`BELUGA`) batches alongside free workers while reserving `Free (use first)` for paid video and priced jobs, parses `pacingCooldownUntil` to enforce randomized human pacing and Flow `error 7` backoff on both free images and paid videos, and fixes `extension_account_available` returning a tuple on held reservations.
+
 ## 0.2.326 — 2026-12-05
 
 - **Unblock `0 cr` Flow `BELUGA` claims & auto-settle `HOLD_EXPIRED` reservations:** Automatically settles orphaned `held` extension-account reservations whose job already reached `HOLD_EXPIRED` with no recovery hold, settles `0`-credit holds cleanly on `close_recovery_hold` and `expire_hold`, ensures `0 cr` jobs (`BELUGA` free images) are never blocked by `0`-credit holds, and checks account-bound paid holds accurately in `extension_account_worker_busy`.

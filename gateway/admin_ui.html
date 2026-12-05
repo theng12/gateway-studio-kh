@@ -3568,8 +3568,9 @@ async function refreshModels(btn) {
 // internal names are `chat` and `tts`; "LLM chat" and "Voice / TTS" are what the
 // pages beside this one call them, and this map is the one place the two meet.
 const MODALITY_LABELS = {
-  chat: 'LLM chat', image: 'Image', video: 'Video',
+  chat: 'LLM chat', image: 'Image', video: 'Video', upscale: 'Upscale',
   tts: 'Voice / TTS', transcription: 'Transcription', music: 'Music',
+  embeddings: 'Embeddings', vision: 'Vision',
 };
 const modalityLabel = m => MODALITY_LABELS[m] || (m || 'unknown');
 const PRIVACY_LABELS = {
@@ -3884,7 +3885,7 @@ function renderModelsOverview() {
   const host = document.getElementById('models-overview');
   const rows = state.modelRows || [];
   const summary = (state.meta && state.meta.summary) || {};
-  const order = ['image', 'chat', 'tts', 'music', 'video', 'transcription', 'embeddings'];
+  const order = ['image', 'video', 'upscale', 'chat', 'tts', 'music', 'transcription', 'embeddings', 'vision'];
   const known = Object.keys(summary);
   const modalities = [...order.filter(m => known.includes(m)), ...known.filter(m => !order.includes(m))];
   if (!modalities.length) {

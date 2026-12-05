@@ -194,7 +194,7 @@ _MODALITIES_BY_KIND: dict[str, frozenset[str]] = {
     # Embeddings (Hub 0.6.165): the free local meaning check for Story's ideas.
     # Vision (Hub 0.6.166): free local image analysis (depth, subject, points, segments).
     KIND_STUDIO_HUB: frozenset({"chat", "image", "tts", "music", "transcription", "video", "embeddings",
-                                "vision"}),
+                                "vision", "upscale"}),
     # Chat is delegated to the OpenAI shim; image and video are native.
     KIND_XAI: frozenset({"chat", "image", "video"}),
     # A pool is chat only. Its members are chat models by construction, and a

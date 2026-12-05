@@ -70,7 +70,7 @@ CANCEL_CONFIRMED = "confirmed"
 #: strings; a key read as a bare string would protect the first reference and let the retention
 #: sweep delete the rest. `_end_reference_path` is a video job's final frame, staged beside its
 #: first frame for the models whose endpoint declares one.
-_INPUT_PARAM_KEYS = ("_upload_path", "_reference_path", "_reference_paths", "_end_reference_path")
+_INPUT_PARAM_KEYS = ("_upload_path", "_reference_path", "_reference_paths", "_end_reference_path", "_upscale_input_path")
 
 
 class RenderJournalConflict(ValueError):
@@ -2284,7 +2284,7 @@ class JobStore:
                 (worker_id, provider, account_id),
             ).fetchone()
             if held is not None:
-                return True
+                return True, None
             binding = self._conn.execute(
                 "SELECT provider, account_id FROM extension_account_bindings WHERE worker_id = ?",
                 (worker_id,),

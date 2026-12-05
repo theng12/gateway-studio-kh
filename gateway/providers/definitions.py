@@ -1134,7 +1134,7 @@ PROVIDER_DEFINITIONS: tuple[ProviderDefinition, ...] = (
         category="multi",
         kind=KIND_STUDIO_HUB,
         base_url="",  # discovered at runtime from hub-ready.json
-        modalities=("chat", "image", "tts", "music", "transcription", "video", "embeddings", "vision"),
+        modalities=("chat", "image", "tts", "music", "transcription", "video", "embeddings", "vision", "upscale"),
         discovery=DISCOVERY_STUDIO_HUB,
         description="Your own Apple Silicon runners: FLUX images, Qwen3/VoxCPM2/OmniVoice voice, YuE2 and Stable Audio 3 music, Whisper transcription. (Video is not offered: the local video models were retired.)",
         docs_url="",
@@ -1355,6 +1355,7 @@ _SERVICE_GROUP_LABELS: dict[str, str] = {
     "music": "Music",
     "embeddings": "Embeddings",
     "vision": "Vision",
+    "upscale": "Upscalers",
 }
 
 #: The heading a definition with no modality at all is filed under, and the key

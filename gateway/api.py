@@ -27,6 +27,8 @@ from __future__ import annotations
 
 
 import asyncio
+import base64
+import binascii
 import hmac
 import json
 import logging
@@ -198,6 +200,8 @@ _UPLOAD_CEILINGS: tuple[tuple["re.Pattern[str]", int, str, str], ...] = (
     (re.compile(r"^/v1/chat/completions$"), _CHAT_BODY_CEILING, "a chat turn", "body"),
     (re.compile(r"^/v1/chat/responses$"), _CHAT_BODY_CEILING, "a chat turn", "body"),
     (re.compile(r"^/v1/vision/analyze$"), _VISION_BODY_CEILING, "a vision image", "body"),
+    # Neural upscaler accepts stills or video clips as multipart uploads or JSON payloads.
+    (re.compile(r"^/v1/upscale$"), _EXTENSION_RESULT_BODY, "an upscale upload", "upload"),
     # A browser worker's finished clip, streamed by its route (`extension_workers`).
     (re.compile(r"^/api/workers/jobs/[^/]+/result$"), _EXTENSION_RESULT_BODY,
      "a browser worker's result", "upload"),
@@ -3189,6 +3193,7 @@ for _modality, _path in (
     ("transcription", "/v1/transcription/models"),
     ("embeddings", "/v1/embeddings/models"),
     ("vision", "/v1/vision/models"),
+    ("upscale", "/v1/upscale/models"),
 ):
     app.add_api_route(
         _path,
@@ -4525,6 +4530,145 @@ def cancel_video_job(job_id: str) -> dict[str, Any]:
     job = _load_job(job_id, "video")
     # **Who and from where, stored with the stop** (0.2.257), so a retry and Story can
     # show the original cause instead of "cancelled at the Gateway".
+    store.cancel(job_id, by="Story Studio", origin="api")
+    _cancel_upstream(job)
+    return _job_envelope(store.get(job_id))
+
+
+# ---------------------------------------------------------------------------
+# Neural Upscale (Hub Studio KH `upscale-torch`: image & video via fleet)
+# ---------------------------------------------------------------------------
+def _resolve_upscale_model(requested: str | None) -> str:
+    raw = str(requested or "").strip()
+    offered = registry.models.enabled_models("upscale")
+    if not raw:
+        ranked = sorted(
+            offered,
+            key=lambda pair: ((pair[1].get("raw") or {}).get("default") is not True, pair[1].get("model_id") or ""),
+        )
+        if not ranked:
+            return f"{fleet.FLEET_PROVIDER_ID}::ximso/RealESRGAN_x4plus_anime_6B"
+        defn, model = ranked[0]
+        return encode_model_id(defn.id, str(model.get("model_id") or ""))
+    resolved_def, resolved_mod = catalog.resolve("upscale", raw)
+    if resolved_def is not None and resolved_mod is not None:
+        return encode_model_id(resolved_def.id, str(resolved_mod.get("model_id") or raw))
+    needle = raw.split("::", 1)[-1].strip().lower()
+    stem = needle.rsplit("/", 1)[-1]
+    for defn, model in offered:
+        mid = str(model.get("model_id") or "")
+        pkg = str((model.get("raw") or {}).get("package_id") or "")
+        candidates = {mid.lower(), pkg.lower(), mid.rsplit("/", 1)[-1].lower()}
+        if "anime" in mid.lower() or "anime" in pkg.lower():
+            candidates.update({"realesrgan_x4plus_anime_6b", "realesrgan-x4plus-anime-6b"})
+        elif "x4plus" in pkg.lower() or "annotators" in mid.lower():
+            candidates.update({"realesrgan_x4plus", "realesrgan-x4plus"})
+        if needle in candidates or stem in candidates:
+            return encode_model_id(defn.id, mid)
+    return raw
+
+
+def _stage_upscale_bytes(data: bytes, filename: str = "input.bin") -> str:
+    _refuse_when_the_disk_is_low(len(data))
+    directory = ARTIFACT_DIR / "uploads"
+    directory.mkdir(parents=True, exist_ok=True)
+    safe_suffix = Path(filename or "input.bin").suffix
+    if not safe_suffix or len(safe_suffix) > 10 or not safe_suffix[1:].isalnum():
+        safe_suffix = ".bin"
+    target = directory / f"upscale-{uuid.uuid4().hex}{safe_suffix}"
+    target.write_bytes(data)
+    return str(target)
+
+
+@app.post("/v1/upscale", dependencies=[Depends(require_auth)])
+async def create_upscale(
+    request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    caller: str | None = Depends(caller_hint),
+) -> dict[str, Any]:
+    """Queue a durable image or video neural-upscale job across connected Hub fleet nodes."""
+    key = (idempotency_key or "").strip() or uuid.uuid4().hex
+    ctype = str(request.headers.get("content-type") or "").lower()
+    filename = "input.bin"
+    upload_ctype = ""
+    raw_bytes: bytes | None = None
+    params: dict[str, Any] = {}
+
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        uploaded = form.get("file") or form.get("image") or form.get("video")
+        if uploaded is None or not hasattr(uploaded, "read"):
+            raise GatewayError(422, "Multipart /v1/upscale requires a 'file' upload.", "INVALID_REQUEST")
+        raw_bytes = await uploaded.read()
+        if not raw_bytes:
+            raise GatewayError(422, "Uploaded file for /v1/upscale is empty.", "INVALID_REQUEST")
+        filename = str(getattr(uploaded, "filename", "") or "input.bin")
+        upload_ctype = str(getattr(uploaded, "content_type", "") or "")
+        for k, v in form.items():
+            if k not in {"file", "image", "video"} and isinstance(v, str):
+                params[k] = v
+        if uploaded is form.get("image") and not params.get("media_type"):
+            params["media_type"] = "image"
+        elif uploaded is form.get("video") and not params.get("media_type"):
+            params["media_type"] = "video"
+    else:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise GatewayError(422, "Request body must be JSON or multipart/form-data.", "INVALID_REQUEST") from exc
+        if not isinstance(body, dict):
+            raise GatewayError(422, "JSON body must be an object.", "INVALID_REQUEST")
+        params = dict(body)
+        for b64_key, hint in (("image_base64", "image"), ("video_base64", "video"), ("input_base64", "")):
+            raw = params.pop(b64_key, None)
+            if raw is not None:
+                if not isinstance(raw, str) or not raw.strip():
+                    raise GatewayError(422, f"{b64_key} must be a non-empty base64 string.", "INVALID_REQUEST")
+                text = raw.split(",", 1)[-1] if raw.strip().startswith("data:") else raw
+                try:
+                    raw_bytes = base64.b64decode(text, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise GatewayError(422, f"{b64_key} is not valid base64.", "INVALID_REQUEST") from exc
+                if hint and not params.get("media_type"):
+                    params["media_type"] = hint
+                break
+        if raw_bytes is None and not (params.get("input_url") or params.get("url")):
+            raise GatewayError(
+                422,
+                "Provide multipart 'file', 'input_base64', 'image_base64', 'video_base64', or 'input_url'.",
+                "INVALID_REQUEST",
+            )
+
+    requested_model = str(params.pop("model_id", None) or params.pop("model", None) or "")
+    if raw_bytes is not None:
+        params["_upscale_input_path"] = _stage_upscale_bytes(raw_bytes, filename)
+        params["filename"] = filename
+        if upload_ctype:
+            params["input_content_type"] = upload_ctype
+
+    compound_id = _resolve_upscale_model(requested_model)
+    job, created = _submit("upscale", compound_id, params, key, caller=caller)
+    if created:
+        response.status_code = 202
+        response.headers["Location"] = f"/v1/upscale/{job['id']}"
+        response.headers["Retry-After"] = "2"
+    return _replay_marked(_job_envelope(job), created)
+
+
+@app.get("/v1/upscale/{job_id}", dependencies=[Depends(require_auth)])
+def get_upscale_job(job_id: str) -> dict[str, Any]:
+    return _job_envelope(_load_job(job_id, "upscale"))
+
+
+@app.get("/v1/upscale/{job_id}/file", dependencies=[Depends(require_auth)])
+def get_upscale_file(job_id: str) -> Response:
+    return _artifact_response(_load_job(job_id, "upscale"), "image/png")
+
+
+@app.post("/v1/upscale/{job_id}/cancel", dependencies=[Depends(require_auth)])
+def cancel_upscale_job(job_id: str) -> dict[str, Any]:
+    job = _load_job(job_id, "upscale")
     store.cancel(job_id, by="Story Studio", origin="api")
     _cancel_upstream(job)
     return _job_envelope(store.get(job_id))

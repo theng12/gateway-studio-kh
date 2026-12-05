@@ -970,11 +970,15 @@ class _Broker:
                 return None
             # nextEligibleAt is the provider's **paid-work** cooldown; a zero-priced job spends
             # nothing and must not be held back by it (owner rule: "if it's free, just run").
+            # pacing_cooldown_until is the post-job human-pacing / error-7 backoff and applies
+            # uniformly to free images as well as paid videos.
             free = bool(quote) and float(quote.get("value") or 0) == 0
+            pacing_cooldown = state.get("pacing_cooldown_until")
             if (state["connection"] != "connected" or state["sign_in"] != "signed_in"
                     or state["readiness"] != "ready" or not state["enabled"] or state["paused"]
                     or state["activity"] not in ("idle", "waiting")
                     or not 0 <= now - state["observed_at"] < online_seconds()
+                    or (pacing_cooldown is not None and pacing_cooldown > now)
                     or (not free and (state["next_eligible_at"] is None or state["next_eligible_at"] > now))):
                 return None
             for job in sorted(self._jobs.values(), key=lambda j: j.created_at):
@@ -1008,8 +1012,9 @@ class _Broker:
                     job.known_quote_unit = quote.get("unit")
                 req_credits = float(quote["value"]) if matched_quote else job.known_quote_value
                 req_unit = quote.get("unit") if matched_quote else job.known_quote_unit
+                defer_unquoted = req_credits is None and not (job.kind == "image" and provider == "flow")
                 if (worker_tier == "paid"
-                        and (req_credits is None or req_credits > 0)
+                        and (defer_unquoted or (req_credits is not None and req_credits > 0))
                         and self._free_worker_ready(
                             rows, job=job, provider=provider, now=now,
                             exclude_worker_id=worker["worker_id"],
