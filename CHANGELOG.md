@@ -10,6 +10,11 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.328 — 2026-12-06
+
+- **Free workers no longer get stuck in Needs review after a free Flow image fails:** A `0 cr` Flow image (`BELUGA`) rejected with `error 7` left a zero-credit hold that marked the browser worker busy, so it stopped taking work. Zero-credit holds and their unknown-outcome jobs no longer count as busy (they cannot double-spend), while paid holds and running jobs still do.
+- **Humanized pacing always on:** Pairs with Story Studio Extension 1.2.5, which raises any zero or too-tight pacing range to a 3–8 s floor so random pauses between generations can no longer be switched off.
+
 ## 0.2.327 — 2026-12-05
 
 - **Hub Neural Upscaler routing & `/v1/upscale` API:** Exposes Hub Studio KH Apple Silicon MPS upscalers (`RealESRGAN_x4plus_anime_6B` and `RealESRGAN_x4plus`) across `/v1/models`, `/v1/upscale/models`, and fleet lane scheduling (`image.upscale`), with durable `POST /v1/upscale`, status, download, and cancel routes plus Admin Models grouping.

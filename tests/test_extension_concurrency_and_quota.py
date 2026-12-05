@@ -423,6 +423,29 @@ class PersistentQuotaAndFailoverTests(unittest.TestCase):
         self.assertTrue(blocked)
         self.assertIsNone(available)
 
+    def test_zero_credit_held_reservation_does_not_mark_worker_busy(self) -> None:
+        """A free Flow image rejected with error 7 must not trap the worker in needs_review."""
+        _, headers_free, obs_free = self._setup_worker("free-flow-2", "all", "flow", "flow.free.2")
+        held_job = ew.broker.offer("image", {"kind": "image", "prompt": "error 7 free", "modelKey": "BELUGA", "provider": "flow"})
+        q_free = {
+            "provider": "flow", "accountId": "flow.free.2",
+            "payloadSha256": ea.payload_sha256(held_job.payload), "value": 0,
+            "unit": "credits", "source": "flow.image.free", "observedAt": iso(),
+        }
+        self.assertEqual(
+            self.local.post("/api/workers/claim", headers=headers_free,
+                            json={"workerId": "free-flow-2", "kind": "all", "account": obs_free, "quote": q_free}).status_code,
+            200,
+        )
+        runtime.store.fail(held_job.gateway_job_id, code="PROVIDER_SUBMISSION_UNCERTAIN",
+                           detail="Flow rejected ogiZ0b (error 7)", recovery_state="unknown_outcome")
+        self.assertEqual(
+            self.local.post(f"/api/workers/jobs/{held_job.job_id}/fail", headers=headers_free,
+                            json={"error": "Flow rejected ogiZ0b (error 7)", "ambiguous": True}).status_code,
+            200,
+        )
+        self.assertFalse(runtime.store.extension_account_worker_busy("free-flow-2"))
+
 
 if __name__ == "__main__":
     unittest.main()

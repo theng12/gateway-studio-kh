@@ -2224,9 +2224,11 @@ class JobStore:
         worker_id = self._acc_text("worker_id", worker_id, limit=120, required=True)
         prefix = self._extension_upstream_id(worker_id, "")
         with self._lock:
+            # A `0`-credit hold (e.g. a free Flow image rejected with error 7) spends nothing,
+            # so it must not mark the worker busy or flip it to needs_review.
             held = self._conn.execute(
                 "SELECT 1 FROM extension_account_reservations WHERE worker_id = ? "
-                "AND state IN ('reserved','held') LIMIT 1",
+                "AND (state = 'reserved' OR (state = 'held' AND quote_value > 0)) LIMIT 1",
                 (worker_id,),
             ).fetchone()
             if held is not None:
@@ -2243,10 +2245,15 @@ class JobStore:
                 ).fetchone()
                 if acct_held is not None:
                     return True
+            # A job still running is always busy. An unknown-outcome or hold-closed job is busy
+            # only when it could have spent credits: a 0-credit reservation (free Flow image)
+            # cannot double-spend, so it does not block the worker.
             job = self._conn.execute(
                 "SELECT 1 FROM jobs WHERE substr(upstream_job_id, 1, ?) = ? "
                 "AND instr(substr(upstream_job_id, ?), ':') = 0 "
-                "AND (state IN ('running','accepted') OR recovery_state = ? OR error_code = ?) "
+                "AND (state IN ('running','accepted') OR ((recovery_state = ? OR error_code = ?) "
+                "AND NOT EXISTS (SELECT 1 FROM extension_account_reservations r "
+                "WHERE r.job_id = jobs.id AND r.quote_value <= 0))) "
                 "LIMIT 1",
                 (len(prefix), prefix, len(prefix) + 1, RECOVERY_UNKNOWN, HOLD_CLOSED),
             ).fetchone()
