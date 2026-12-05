@@ -97,9 +97,7 @@ final class SettingsSection: NSObject, AppSection {
             GatewayController.shared.runtimeDescription, .secondary,
             colour: .secondaryLabelColor, wrapping: true
         )
-        dataLabel = PageKit.label(AppPaths.data.path, .mono, colour: .secondaryLabelColor)
-        dataLabel.lineBreakMode = .byTruncatingMiddle
-        dataLabel.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
+        dataLabel = PageKit.label(AppPaths.data.path, .mono, colour: .secondaryLabelColor, wrapping: true)
 
         portField = NSTextField(string: String(ConfigStore.shared.config.port))
         portField.widthAnchor.constraint(equalToConstant: Self.numberWidth).isActive = true

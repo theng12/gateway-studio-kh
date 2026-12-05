@@ -62,24 +62,25 @@
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0c0d11; --side: #17181e; --panel: #1a1b21; --panel2: #14151a;
-      --line: #363944; --line-strong: #6b6f7d;
+      --bg: #1e1e1e; --side: #232325; --panel: #262628; --panel2: #1a1a1c;
+      --line: #3a3a3e; --line-strong: #58585e;
       --text: #eceef3; --dim: #a8abb6; --tertiary: #878a95;
-      --btn: #262830;
-      --btn-hover: #30323b;
-      --btn-active: #22242b;
-      --btn-line: #747887;
-      --btn-dead-line: #26282f;
-      --chip-bg: #24262e; --chip-line: #3a3d47; --chip-text: #c6c9d2;
+      --btn: #323236;
+      --btn-hover: #3d3d42;
+      --btn-active: #2a2a2e;
+      --btn-line: #58585e;
+      --btn-dead-line: #2e2e32;
+      --accent: #0a84ff;
+      --chip-bg: #2c2c30; --chip-line: #424248; --chip-text: #d0d2da;
       --ok: #37d167; --warn: #ffb340; --bad: #ff6b61; --off: #9b9ea8; --info: #7aa8ff;
       --ok-text: #8ae6a8; --ok-bg: #122a1b; --ok-line: #245f38;
       --warn-text: #ffd28f; --warn-bg: #2b2009; --warn-line: #5c451c;
       --bad-text: #ffb4af; --bad-bg: #2d1312; --bad-line: #602724;
       --info-text: #b3ccff; --info-bg: #111d36; --info-line: #29456f;
       --off-text: #c6c9d2; --off-bg: #1f2128; --off-line: #3a3d47;
-      --seg-track: #131419;
-      --seg-thumb: #30333c;
-      --seg-thumb-line: #3d404a;
+      --seg-track: #18181a;
+      --seg-thumb: #36363a;
+      --seg-thumb-line: #4a4a50;
       --seg-shadow: 0 1px 2px rgba(0, 0, 0, .45);
       --shadow-menu: 0 6px 20px rgba(0, 0, 0, .55);
     }
@@ -110,6 +111,7 @@
     background: var(--btn); color: var(--text); border: 1px solid var(--btn-line);
     padding: var(--s6) var(--s12); border-radius: var(--r-ctl); cursor: pointer;
     font: inherit; font-size: 13px; font-weight: 400; line-height: 1.3;
+    white-space: nowrap; flex-shrink: 0;
   }
   button:hover:not(:disabled) { background: var(--btn-hover); }
   button:active:not(:disabled) { background: var(--btn-active); }
@@ -118,6 +120,9 @@
   button.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
   button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
   button.primary:active:not(:disabled) { background: var(--accent); filter: brightness(.94); }
+  button.danger { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-text); }
+  button.danger:hover:not(:disabled) { filter: brightness(1.1); }
+  button.danger:active:not(:disabled) { filter: brightness(.94); }
   button.sm { padding: var(--s4) var(--s8); font-size: 12px; }
   /* Flat, not faded: a dead control keeps its shape as a slot but loses the fill that
      says "press me", and its label drops to `--tertiary` so it reads as inert even at
@@ -131,17 +136,20 @@
     background: var(--btn-dead-line); border-color: transparent; color: var(--tertiary);
     filter: none;
   }
-  input[type=text], input[type=password], input[type=number], select {
+  input[type=text], input[type=password], input[type=number], input[type=url], select {
     background: var(--panel2); color: var(--text);
     border: 1px solid var(--line-strong);
-    border-radius: var(--r-ctl); padding: var(--s6) var(--s8); font-size: 13px; width: 100%;
+    border-radius: var(--r-ctl); padding: var(--s6) var(--s8); font-family: inherit; font-size: 13px; width: 100%;
     line-height: 1.3;
   }
-  /* Keys, ids and paths are monospace 12; the pickers and the search boxes are body text. */
-  input[type=text], input[type=password], input[type=number] {
+  input[type=search] {
+    background: var(--panel2); color: var(--text);
+    border: 1px solid var(--line-strong); border-radius: var(--r-pill);
+    padding: var(--s4) var(--s12); font-family: inherit; font-size: 13px; line-height: 1.3;
+  }
+  input[readonly], input.mono, #guest-key-value {
     font-family: ui-monospace, "SF Mono", monospace; font-size: 12px;
   }
-  select, #m-q, #filter { font-family: inherit; font-size: 13px; }
   select.sm { width: auto; padding: var(--s4) var(--s8); font-size: 12px; line-height: 1.3; }
   .capacity-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; align-items: start; }
   .capacity-grid > .card, .capacity-grid > section.provider-section { margin: 0; }
@@ -267,13 +275,14 @@
   /* Nothing offered: one line, not a tall blank card. */
   .model-card.is-empty .card-head { padding: var(--s8) var(--s16); align-items: center; }
   .model-card.is-empty .m-name { font-size: 13px; }
-  .model-mini { list-style: none; margin: var(--s8) 0 0; padding: 0; }
-  .model-mini li { display: flex; align-items: center; gap: var(--s8); padding: var(--s6) 0;
+  .model-mini { list-style: none; margin: 0; padding: 0 var(--s16) var(--s12); }
+  .model-mini li { display: flex; align-items: center; justify-content: space-between; gap: var(--s12); padding: var(--s6) 0;
     border-top: 1px solid var(--line); font-size: 12px; }
   .model-mini li:first-child { border-top: 0; }
+  .model-mini .mm-main { min-width: 0; flex: 1 1 auto; }
   .model-mini .mm-name { font-weight: 600; font-size: 13px; min-width: 0;
-    overflow-wrap: anywhere; flex: 1 1 auto; }
-  .model-mini .hint { flex: 0 0 auto; }
+    overflow-wrap: anywhere; }
+  .model-mini .mm-main .hint { margin-top: 2px; font-size: 11px; }
 
   /* Pools: one ordered list of models per pool, each with its health badge on the right. */
   .pool-members { list-style: none; margin: 0; padding: 0 var(--s16) var(--s8); }
@@ -317,6 +326,7 @@
   .card-main { min-width: 0; flex: 1 1 320px; }
   .card-actions { display: flex; gap: var(--s8); margin-left: auto; flex: 0 0 auto; }
   .card-actions button { min-width: 80px; }
+  .card-actions .overflow > button, button.icon-btn { min-width: 32px; padding-left: var(--s8); padding-right: var(--s8); }
   .card-badges { display: flex; flex-wrap: wrap; gap: var(--s6); margin-top: var(--s6); }
   .name { font-weight: 600; overflow-wrap: anywhere; }
   .cat { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
@@ -416,7 +426,7 @@
   .pane h2 { margin: 0 0 var(--s12); }
   /* The Providers sections are page content under the segmented control, not cards
      (their provider rows already are): no second frame around them. */
-  #view-providers .pane { background: none; border: 0; border-radius: 0; padding: 0; }
+  #view-providers .pane, #view-packs .pane { background: none; border: 0; border-radius: 0; padding: 0; }
   #view-providers .pane > h2 { margin: 0 0 var(--s4); }
   textarea {
     background: var(--panel2); color: var(--text);
@@ -729,11 +739,11 @@
 #view-developer-tests label { display:flex; gap:8px; flex-direction:column; }
 #view-developer-tests input[type=checkbox] { width:auto; cursor:pointer; }
 .developer-target { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:12px 0; border-bottom:1px solid var(--line); }
-#view-developer-tests .developer-target label { display:flex; align-items:center; gap:8px; flex:1; min-width:180px; overflow-wrap:anywhere; cursor:pointer; }
+#view-developer-tests .developer-target label { display:flex; flex-direction:row; align-items:center; gap:8px; flex:1; min-width:180px; margin:0; overflow-wrap:anywhere; cursor:pointer; }
 .developer-fields, #view-developer-tests fieldset { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr)); gap:16px; margin:16px 0; }
 #view-developer-tests fieldset { padding:16px; border:1px solid var(--line); }
 #view-developer-tests small { color:var(--dim); }
-.developer-table { max-width:100%; overflow:auto; margin-top:12px; }
+.developer-table { max-width:100%; overflow:auto; margin-top:12px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r-ctl); }
 .developer-table table { min-width:1100px; }
 .developer-table td { max-width:260px; overflow-wrap:anywhere; vertical-align:top; }
 .developer-actions { display:flex; flex-direction:column; gap:6px; }
@@ -895,7 +905,7 @@
     <div class="heading"><h1>Run test</h1><p>Measure a model on selected Macs. Developer Mode starts Off; production always comes first.</p></div>
     <div class="row"><button id="developer-refresh" type="button">Refresh ledger</button><span id="developer-selection" class="muted"></span></div>
     <p id="developer-message" role="status" aria-live="polite"></p>
-    <div class="row"><label>Find a Mac <input id="developer-filter" type="search" placeholder="Name or node ID"></label><label>Chip <select id="developer-chip"><option value="">All chips</option></select></label><label>RAM <select id="developer-ram"><option value="">All RAM sizes</option></select></label><button id="developer-select-shown" type="button">Select shown</button><button id="developer-clear" type="button">Clear selection</button></div>
+    <div class="filters" style="align-items:flex-end"><label>Find a Mac <input id="developer-filter" type="search" placeholder="Name or node ID"></label><label>Chip <select id="developer-chip"><option value="">All chips</option></select></label><label>RAM <select id="developer-ram"><option value="">All RAM sizes</option></select></label><button id="developer-select-shown" type="button">Select shown</button><button id="developer-clear" type="button">Clear selection</button></div>
     <div id="developer-targets" aria-label="Registered test targets"></div>
     <h2>Test settings</h2><div id="developer-vector"></div>
     <h2>Results</h2><p id="developer-empty" class="muted">No Developer Mode attempts recorded.</p>
@@ -1046,7 +1056,7 @@
         <strong>Emptying is permanent.</strong> It deletes what that Mac's Hub Studio KH Trash Folder holds
         and everything in its macOS Trash. Nothing is kept, and neither can be undone.</p>
       <div class="row" id="fleet-trash-actions">
-        <button type="button" class="danger" id="fleet-trash-empty-all"
+        <button type="button" class="danger sm" id="fleet-trash-empty-all"
                 onclick="emptyTrashEverywhere()">Empty all trash…</button>
         <button type="button" class="sm" id="fleet-trash-native"
                 onclick="openNativeFleetTrash()"
@@ -1132,14 +1142,14 @@
   </section>
   <section id="view-analytics" style="display:none">
     <div class="heading"><h1>Analytics</h1><p>Recorded generation usage and image jobs.</p></div>
-    <div class="filters"><label>Group by <select id="analytics-group" onchange="renderAnalytics()">
+    <div class="row" style="margin-bottom:var(--s12)"><label style="display:inline-flex;align-items:center;gap:8px;margin:0">Group by <select id="analytics-group" class="sm" onchange="renderAnalytics()">
       <option value="by_modality">Type</option><option value="by_model">Model</option>
       <option value="by_machine">Machine</option><option value="by_model_class">Model × Mac class</option>
-    </select></label><button onclick="loadAnalytics()">Refresh</button></div>
+    </select></label><button class="sm" onclick="loadAnalytics()">Refresh</button></div>
     <p id="analytics-summary" class="hint" role="status"></p>
     <div id="analytics-body"><div class="empty">Reading usage…</div></div>
     <h2 style="margin-top:28px">Image jobs</h2><p class="hint">Latest 100 matching jobs. Submitted references record the request; used references are confirmed by the Hub.</p>
-    <div class="filters"><label>Image mode <select id="analytics-image-mode" onchange="loadImageUsage()">
+    <div class="row" style="margin-bottom:var(--s12)"><label style="display:inline-flex;align-items:center;gap:8px;margin:0">Image mode <select id="analytics-image-mode" class="sm" onchange="loadImageUsage()">
       <option value="">All modes</option><option value="text-to-image">Text to image</option>
       <option value="reference-to-image">Reference to image</option>
     </select></label></div>
@@ -1197,7 +1207,7 @@
     <!-- **Two questions, two views.** "What have I got?" and "what else could I switch on?" are
          different jobs, and one long catalogue table answered neither well. The mode is
          remembered, like the Fleet tabs' view switch. -->
-    <div class="chip-row" id="m-mode-chips" role="group" aria-label="Models view"></div>
+    <div class="tabs" id="m-mode-chips" role="group" aria-label="Models view"></div>
 
     <div id="models-overview"></div>
 
@@ -1401,7 +1411,7 @@
       <button type="button" class="chip" id="keyless-chip" aria-pressed="false" onclick="toggleKeylessFilter()" hidden></button>
       <div class="spacer"></div>
       <button class="sm" type="button" id="more-btn" aria-haspopup="true" aria-expanded="false" onclick="toggleMoreMenu()">More…</button>
-      <button class="sm" id="custom-provider-toggle" onclick="toggleCustomProviderForm()">+ Add a Provider</button>
+      <button class="primary sm" id="custom-provider-toggle" onclick="toggleCustomProviderForm()">+ Add a Provider</button>
       <div class="more-menu" id="provider-more" hidden>
         <button type="button" class="sm" onclick="refreshAll(this)">Re-discover all providers</button>
         <button type="button" class="sm" id="evidence-import" onclick="document.getElementById('evidence-file').click()">Import Price Research…</button>
@@ -3914,8 +3924,8 @@ function renderModelsOverview() {
         <button class="sm" onclick="discoverModality('${esc(modality)}')">Manage</button>
       </div>
       <ul class="model-mini">${offered.map(r => `
-        <li><span class="mm-name">${esc(r.display_name)}</span>
-            <span class="hint">${esc(r.is_location ? 'Hub Studio KH (local)' : r.provider_name)}${Array.isArray(r.locations) && r.locations.length ? ` · ${r.locations_enabled} of ${r.locations_total}` : ''}</span>
+        <li><div class="mm-main"><div class="mm-name">${esc(r.display_name)}</div>
+            <div class="hint">${esc(r.is_location ? 'Hub Studio KH (local)' : r.provider_name)}${Array.isArray(r.locations) && r.locations.length ? ` · ${r.locations_enabled} of ${r.locations_total}` : ''}</div></div>
             <button class="sm" onclick="toggleModelEverywhere('${esc(r.model_id)}','${esc(r.modality)}', false)">Turn off</button></li>`).join('')}</ul>
       ${offeredAll.length > shown ? `<p class="hint" style="margin:8px 0 0">${offeredAll.length - shown} more offered. <button class="sm primary" onclick="discoverModality('${esc(modality)}')">Manage all</button></p>` : ''}
     </section>`;
@@ -3952,7 +3962,7 @@ function setModelsMode(mode) {
 function renderModelsMode() {
   document.getElementById('m-mode-chips').innerHTML =
     [['mine', 'Your models'], ['discover', 'Discover']].map(([key, label]) =>
-      `<button class="chip" data-tab="${key}" aria-pressed="${key === modelsMode}"
+      `<button data-tab="${key}" aria-pressed="${key === modelsMode}"
                onclick="setModelsMode('${key}')">${label}</button>`).join('');
   if (typeof wireTabKeys === 'function') wireTabKeys('m-mode-chips');
   document.getElementById('models-overview').style.display = modelsMode === 'mine' ? '' : 'none';
