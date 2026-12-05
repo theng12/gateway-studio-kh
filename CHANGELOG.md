@@ -10,6 +10,13 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.326 — 2026-12-05
+
+- **Unblock `0 cr` Flow `BELUGA` claims & auto-settle `HOLD_EXPIRED` reservations:** Automatically settles orphaned `held` extension-account reservations whose job already reached `HOLD_EXPIRED` with no recovery hold, settles `0`-credit holds cleanly on `close_recovery_hold` and `expire_hold`, ensures `0 cr` jobs (`BELUGA` free images) are never blocked by `0`-credit holds, and checks account-bound paid holds accurately in `extension_account_worker_busy`.
+- **Paid-slot readiness & **Clear hold** UI button:** Excludes `needs_reconciliation` accounts from paid `video` / `audio` `ready_worker_count` scaling capacity, and adds a **Needs review** badge + **Clear hold** button (`POST /admin/api/extension-workers/accounts/reconcile`) on worker and observed-account cards in the admin UI.
+
+---
+
 ## 0.2.325 — 2026-12-05
 
 - **Automatic concurrency scaling across all Studio Hub fleet modalities and Chrome extension workers:** Expanded `FLEET_LANES` to cover `chat` and `video` alongside `tts`, `image`, `music`, and `transcription`, scaled `story-studio-image` / `story-studio-video` / `story-studio-audio` automatically from live ready browser workers (`extension_budget`), exempted both Hub fleet lanes and extension workers from the cloud-only `DEFAULT_GLOBAL = 4` ceiling, and published live capacity into `constants.admission()` and `/v1/models` (`provider_submit_concurrency`).

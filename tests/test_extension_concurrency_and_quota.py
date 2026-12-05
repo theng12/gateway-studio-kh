@@ -1,5 +1,7 @@
 """Automatic scaling (Hub fleet + extension workers) and persistent quota/reset tracking."""
 import os
+from pathlib import Path
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -19,6 +21,11 @@ from tests.extension_account_fixture import fixture_offers, iso, observed_accoun
 
 class ExtensionAndHubAutoScalingTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="gateway-ext-tokens-")
+        self.addCleanup(tmp.cleanup)
+        tok_patch = patch.object(ew, "_tokens_path", lambda: Path(tmp.name) / "extension-workers.json")
+        tok_patch.start()
+        self.addCleanup(tok_patch.stop)
         env = patch.dict(os.environ, {ew.SWITCH: "1"})
         env.start()
         self.addCleanup(env.stop)
@@ -125,6 +132,11 @@ class ExtensionAndHubAutoScalingTests(unittest.TestCase):
 
 class PersistentQuotaAndFailoverTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="gateway-ext-tokens-")
+        self.addCleanup(tmp.cleanup)
+        tok_patch = patch.object(ew, "_tokens_path", lambda: Path(tmp.name) / "extension-workers.json")
+        tok_patch.start()
+        self.addCleanup(tok_patch.stop)
         env = patch.dict(os.environ, {ew.SWITCH: "1"})
         env.start()
         self.addCleanup(env.stop)
@@ -293,6 +305,97 @@ class PersistentQuotaAndFailoverTests(unittest.TestCase):
         events = [row.get("event") for row in history if row.get("event")]
         self.assertIn("recovered_plan_upgrade", events)
         self.assertIn("recovered_reset", events)
+
+    def test_zero_credit_hold_and_hold_expired_cleanup_do_not_block_beluga(self):
+        # Simulate an old worker leaving a 0-credit BELUGA reservation `held` on a job that
+        # aged into HOLD_EXPIRED, plus a second 0-credit active hold under an old worker_id.
+        _, headers_new, obs_new = self._setup_worker("ly38363638", "all", "flow", "flow.107159")
+        token_old = ew.mint("Chrome-studio", "all", dispatch_enabled=True)
+        h_old = {"Authorization": f"Bearer {token_old}"}
+        obs_old = observed_account(provider="flow", accountId="flow.107159")
+        self.assertEqual(
+            self.local.post("/api/workers/telemetry", headers=h_old,
+                            json={"workerId": "Chrome-studio", "kind": "all", "account": obs_old}).status_code,
+            200,
+        )
+
+        # 1) Active 0-credit hold under old worker (`Chrome-studio`):
+        held_zero = ew.broker.offer("image", {"kind": "image", "prompt": "stuck free", "modelKey": "BELUGA", "provider": "flow"})
+        q_zero = {
+            "provider": "flow", "accountId": "flow.107159",
+            "payloadSha256": ea.payload_sha256(held_zero.payload), "value": 0,
+            "unit": "credits", "source": "flow.image.free", "observedAt": iso(),
+        }
+        self.assertEqual(
+            self.local.post("/api/workers/claim", headers=h_old,
+                            json={"workerId": "Chrome-studio", "kind": "all", "account": obs_old, "quote": q_zero}).status_code,
+            200,
+        )
+        runtime.store.fail(held_zero.gateway_job_id, code="PROVIDER_SUBMISSION_UNCERTAIN", detail="timeout", recovery_state="unknown_outcome")
+        self.assertEqual(
+            self.local.post(f"/api/workers/jobs/{held_zero.job_id}/fail", headers=h_old,
+                            json={"error": "timeout", "ambiguous": True}).status_code,
+            200,
+        )
+
+        # Free 0-credit BELUGA claim on the same account (under new worker `ly38363638`) still succeeds!
+        fresh_free = ew.broker.offer("image", {"kind": "image", "prompt": "new beluga", "modelKey": "BELUGA", "provider": "flow"})
+        q_fresh = {
+            "provider": "flow", "accountId": "flow.107159",
+            "payloadSha256": ea.payload_sha256(fresh_free.payload), "value": 0,
+            "unit": "credits", "source": "flow.image.free", "observedAt": iso(),
+        }
+        res_free = self.local.post("/api/workers/claim", headers=headers_new,
+                                   json={"workerId": "ly38363638", "kind": "all", "account": obs_new, "quote": q_fresh})
+        self.assertEqual(res_free.status_code, 200, res_free.text)
+        self.assertEqual(res_free.json()["job"]["jobId"], fresh_free.job_id)
+
+        # Finish the free job so `ly38363638` is idle again before claiming `paid_job`
+        self.assertEqual(
+            self.local.post(
+                f"/api/workers/jobs/{fresh_free.job_id}/result",
+                headers=headers_new,
+                data={"mediaType": "image/png"},
+                files={"file": ("out.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+            ).status_code,
+            200,
+        )
+
+        # Meanwhile `expire_hold` on a held job settles its ledger reservation (even if paid)
+        # AND reopening JobStore repairs any legacy HOLD_EXPIRED rows with `state='held'`.
+        paid_job = ew.broker.offer("video", {"kind": "video", "prompt": "paid expired", "provider": "flow"})
+        q_paid = {
+            "provider": "flow", "accountId": "flow.107159",
+            "payloadSha256": ea.payload_sha256(paid_job.payload), "value": 10,
+            "unit": "credits", "source": "flow.quote", "observedAt": iso(),
+        }
+        self.assertTrue(runtime.store.extension_account_reconcile("flow", "flow.107159"))
+        c_paid = self.local.post("/api/workers/claim", headers=headers_new,
+                                 json={"workerId": "ly38363638", "kind": "all", "account": obs_new, "quote": q_paid})
+        self.assertEqual(c_paid.status_code, 200, c_paid.text)
+        runtime.store.fail(paid_job.gateway_job_id, code="PROVIDER_SUBMISSION_UNCERTAIN", detail="timeout", recovery_state="unknown_outcome")
+        self.assertEqual(
+            self.local.post(f"/api/workers/jobs/{paid_job.job_id}/fail", headers=headers_new,
+                             json={"error": "timeout", "ambiguous": True}).status_code,
+            200,
+        )
+        self.assertTrue(runtime.store.expire_hold(paid_job.gateway_job_id, code="HOLD_EXPIRED", detail="aged out"))
+        status_after = next(a for a in runtime.store.extension_account_status(now=time.time(), max_age=60)
+                            if a["account_id"] == "flow.107159")
+        self.assertFalse(status_after["needs_reconciliation"])
+
+        # Also simulate legacy DB row still stuck in `held` on a `HOLD_EXPIRED` job and reopen JobStore:
+        with runtime.store._lock:
+            runtime.store._conn.execute(
+                "UPDATE extension_account_reservations SET state = 'held' WHERE job_id = ?",
+                (paid_job.gateway_job_id,),
+            )
+            runtime.store._conn.commit()
+        reopened = JobStore(runtime.store.path)
+        self.addCleanup(reopened.close)
+        repaired = next(a for a in reopened.extension_account_status(now=time.time(), max_age=60)
+                        if a["account_id"] == "flow.107159")
+        self.assertFalse(repaired["needs_reconciliation"])
 
 
 if __name__ == "__main__":

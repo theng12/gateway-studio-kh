@@ -462,3 +462,31 @@ test('Phase 1: ewAccountCard shows worker name, semantic badges, collapsible det
   assert.match(readyBox.innerHTML, /All 4 ready/);
   assert.match(readyBox.innerHTML, /id="ew-readiness-body" hidden/, 'completed readiness checklist auto-collapses');
 });
+
+test('Clear hold button renders when needs_reconciliation is true and calls /accounts/reconcile', async () => {
+  const { context, nodes, calls } = page();
+  const heldHtml = context.ewAccountCard({
+    ...ACCOUNT,
+    gateway_enabled: true,
+    fresh: true,
+    needs_reconciliation: true,
+    reservation_states: { reserved: 0, held: 2, debited: 0, reconciled: 0 },
+  }, 0);
+  assert.match(heldHtml, /Needs review · 2 held/);
+  assert.match(heldHtml, /Clear hold/);
+  assert.match(heldHtml, /ewAccountReconcile/);
+
+  const workerHtml = context.ewCard({ ...WORKER, preflight: 'Needs review' }, 0, {
+    ...ACCOUNT,
+    needs_reconciliation: true,
+    reservation_states: { held: 1 },
+  });
+  assert.match(workerHtml, /Clear hold/);
+
+  const btn = el();
+  await context.ewAccountReconcile('flow', 'acct-1', btn);
+  assert.equal(calls[0][0], '/extension-workers/accounts/reconcile');
+  assert.equal(calls[0][1], 'POST');
+  assert.deepEqual(JSON.parse(calls[0][2]), { provider: 'flow', account_id: 'acct-1', outcome: 'failed' });
+  assert.match(nodes['ew-msg'].textContent, /Cleared/);
+});

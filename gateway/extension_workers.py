@@ -605,9 +605,16 @@ class _Broker:
         try:
             from . import runtime
 
+            held_accounts = {
+                (str(a["provider"]), str(a["account_id"]))
+                for a in runtime.store.extension_account_status(now=now, max_age=age)
+                if a.get("needs_reconciliation")
+            }
             ready = 0
             for _wid, prov, acct_id in candidates:
                 if prov and acct_id:
+                    if (prov, acct_id) in held_accounts:
+                        continue
                     q = runtime.store.extension_account_quota_status(prov, acct_id, now=now)
                     if q.get("is_exhausted"):
                         continue

@@ -5252,6 +5252,14 @@ function ewAccountCard(a, index = 0) {
   const quotaLabel = isExhausted
     ? (a.reset_at != null ? `Exhausted · resets ${ewAt(a.reset_at)}` : 'Exhausted')
     : 'Quota OK';
+  const heldCount = Number((a.reservation_states && a.reservation_states.held) || 0);
+  const needsHoldClear = a.needs_reconciliation === true || heldCount > 0;
+  const heldBadge = needsHoldClear
+    ? `<span class="badge warn">Needs review${heldCount > 0 ? ` · ${heldCount} held` : ''}</span>`
+    : '';
+  const clearHoldBtn = IN_APP && needsHoldClear
+    ? `<button class="sm" type="button" data-ew-provider="${esc(a.provider)}" data-ew-account="${esc(a.account_id)}" onclick="ewAccountReconcile(this.dataset.ewProvider, this.dataset.ewAccount, this)">Clear hold</button>`
+    : '';
   const cadenceVal = a.quota_cadence || 'unknown';
   const cadenceSelect = IN_APP
     ? `<select class="sm" aria-label="Reset cadence for ${esc(a.account_id)}" data-ew-provider="${esc(a.provider)}" data-ew-account="${esc(a.account_id)}" onchange="ewAccountCadence(this.dataset.ewProvider, this.dataset.ewAccount, this.value, this)">
@@ -5280,11 +5288,13 @@ function ewAccountCard(a, index = 0) {
           ${heading}
           <span class="badge ${spendingTone}">spending ${off}</span>
           <span class="badge ${quotaTone}">${esc(quotaLabel)}</span>
+          ${heldBadge}
           <span class="badge ${freshTone}">${a.fresh === true ? 'fresh' : 'stale'}</span>
         </div>
         <div class="hint" style="margin-top:4px">Balance: ${ewBalance(a.balance)} · reset: ${ewReset(a)}${a.plan ? ` · Plan: ${esc(a.plan)}` : ''}</div>
       </div>
       <div class="row" style="gap:6px;flex:0 0 auto;flex-wrap:nowrap;align-items:center">
+        ${clearHoldBtn}
         ${cadenceSelect}
         ${recheckBtn}
         <button class="sm" type="button" aria-expanded="false" aria-controls="${detailId}" onclick="toggleEwAccountDetail(${index}, this)">Details</button>
@@ -5350,6 +5360,9 @@ function ewCard(w, index = 0, account = null) {
   const enableDispatchBtn = IN_APP && w.has_live_token && !dispatchOn
     ? `<button class="sm" type="button" data-ew-dispatch="${esc(w.worker_id)}" onclick="ewSetDispatch(this.dataset.ewDispatch, true, this)">Enable dispatch</button>`
     : '';
+  const clearWorkerHoldBtn = IN_APP && account && (account.needs_reconciliation === true || w.preflight === 'Needs review')
+    ? `<button class="sm" type="button" data-ew-provider="${esc(account.provider)}" data-ew-account="${esc(account.account_id)}" onclick="ewAccountReconcile(this.dataset.ewProvider, this.dataset.ewAccount, this)">Clear hold</button>`
+    : '';
   const dispatchMenuBtn = IN_APP && w.has_live_token
     ? `<button type="button" class="sm" data-ew-dispatch-menu="${esc(w.worker_id)}" data-ew-dispatch-next="${dispatchOn ? '0' : '1'}" onclick="ewSetDispatch(this.dataset.ewDispatchMenu, this.dataset.ewDispatchNext === '1', this)">${dispatchOn ? 'Pause dispatch' : 'Enable dispatch'}</button>`
     : '';
@@ -5403,7 +5416,7 @@ function ewCard(w, index = 0, account = null) {
         <div class="hint" style="margin-top:2px">${esc(meaning)}</div>
       </div>
       <div class="row" style="gap:6px;flex:0 0 auto;flex-wrap:nowrap;align-items:center">
-        ${removeBtn}${newToken}${tierSelect}${enableDispatchBtn}
+        ${removeBtn}${newToken}${clearWorkerHoldBtn}${tierSelect}${enableDispatchBtn}
         <button class="sm" type="button" title="Confirms this worker answers now" data-ew-test="${esc(w.worker_id)}" data-ew-test-index="${index}" onclick="ewTest(this)">Test</button>
         <button class="sm" type="button" aria-expanded="false" onclick="toggleEwDetail(${index}, this)">Details</button>
         <span class="overflow">
@@ -5923,6 +5936,21 @@ async function ewAccountRecheck(provider, accountId, btn) {
     await loadExtensionWorkers();
   } catch (e) {
     ewSay(`Could not request recheck for ${accountId}: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function ewAccountReconcile(provider, accountId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/extension-workers/accounts/reconcile', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, account_id: accountId, outcome: 'failed' }),
+    });
+    ewSay(`Cleared ${(res && res.reconciled) ?? 0} held reservation(s) for ${accountId}.`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not clear hold for ${accountId}: ${e.message}`, false);
     if (btn) btn.disabled = false;
   }
 }

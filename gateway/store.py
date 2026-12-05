@@ -910,6 +910,18 @@ class JobStore:
             "CREATE INDEX IF NOT EXISTS jobs_superseded ON jobs(updated_at) "
             "WHERE superseded_batches IS NOT NULL"
         )
+        # Reconcile any orphaned extension reservations left `held` after their Gateway job
+        # already aged out into `HOLD_EXPIRED` with no remaining recovery hold.
+        self._conn.execute(
+            "UPDATE extension_account_reservations "
+            "SET state = 'debited', outcome = 'failed', "
+            "    settled_at = COALESCE(settled_at, updated_at), "
+            "    terminal_at = COALESCE(terminal_at, updated_at), "
+            "    updated_at = ? "
+            "WHERE state = 'held' "
+            "  AND job_id IN (SELECT id FROM jobs WHERE error_code = ? AND recovery_state IS NULL)",
+            (time.time(), HOLD_EXPIRED),
+        )
 
     @staticmethod
     def _row_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -1900,11 +1912,21 @@ class JobStore:
                 if quote["value"] > 0 and balance_known and account["balance_unit"] != quote["unit"]:
                     raise ExtensionAccountRefused("ACCOUNT_BALANCE_UNIT",
                                                   "the quote unit does not match the balance unit")
-                held = self._conn.execute(
-                    "SELECT 1 FROM extension_account_reservations WHERE state = 'held' "
-                    "AND (worker_id = ? OR (provider = ? AND account_id = ?)) LIMIT 1",
-                    (worker_id, provider, account_id),
-                ).fetchone()
+                if quote["value"] > 0:
+                    held = self._conn.execute(
+                        "SELECT 1 FROM extension_account_reservations WHERE state = 'held' "
+                        "AND (worker_id = ? OR (provider = ? AND account_id = ?)) LIMIT 1",
+                        (worker_id, provider, account_id),
+                    ).fetchone()
+                else:
+                    # A zero-credit hold (`quote_value == 0`, e.g. free BELUGA) must not block
+                    # future zero-credit jobs while paid holds stay gated until reconciled.
+                    held = self._conn.execute(
+                        "SELECT 1 FROM extension_account_reservations WHERE state = 'held' "
+                        "AND quote_value > 0 "
+                        "AND (worker_id = ? OR (provider = ? AND account_id = ?)) LIMIT 1",
+                        (worker_id, provider, account_id),
+                    ).fetchone()
                 if held is not None:
                     raise ExtensionAccountRefused(
                         "ACCOUNT_HELD",
@@ -2209,6 +2231,18 @@ class JobStore:
             ).fetchone()
             if held is not None:
                 return True
+            binding = self._conn.execute(
+                "SELECT provider, account_id FROM extension_account_bindings WHERE worker_id = ?",
+                (worker_id,),
+            ).fetchone()
+            if binding is not None:
+                acct_held = self._conn.execute(
+                    "SELECT 1 FROM extension_account_reservations "
+                    "WHERE provider = ? AND account_id = ? AND state = 'held' AND quote_value > 0 LIMIT 1",
+                    (binding["provider"], binding["account_id"]),
+                ).fetchone()
+                if acct_held is not None:
+                    return True
             job = self._conn.execute(
                 "SELECT 1 FROM jobs WHERE substr(upstream_job_id, 1, ?) = ? "
                 "AND instr(substr(upstream_job_id, ?), ':') = 0 "
@@ -2250,7 +2284,19 @@ class JobStore:
                 (worker_id, provider, account_id),
             ).fetchone()
             if held is not None:
-                return True, None
+                return True
+            binding = self._conn.execute(
+                "SELECT provider, account_id FROM extension_account_bindings WHERE worker_id = ?",
+                (worker_id,),
+            ).fetchone()
+            if binding is not None:
+                acct_held = self._conn.execute(
+                    "SELECT 1 FROM extension_account_reservations "
+                    "WHERE provider = ? AND account_id = ? AND state = 'held' AND quote_value > 0 LIMIT 1",
+                    (binding["provider"], binding["account_id"]),
+                ).fetchone()
+                if acct_held is not None:
+                    return True, None
             if account["balance_value"] is None:
                 return False, None
             if not self._acc_fresh(account["balance_observed_at"], account["balance_received_at"],
@@ -4017,6 +4063,15 @@ class JobStore:
                     "recovery_context": None,
                 },
             )
+            now = time.time()
+            # Paid holds stay `held` until operator credit reconciliation, while 0-credit
+            # reservations risked no credits and settle automatically on hold close.
+            self._conn.execute(
+                "UPDATE extension_account_reservations SET state = 'debited', outcome = 'failed', "
+                "settled_at = COALESCE(settled_at, ?), terminal_at = COALESCE(terminal_at, ?), "
+                "updated_at = ? WHERE job_id = ? AND state = 'held' AND quote_value <= 0",
+                (now, now, now, job_id),
+            )
             self._conn.commit()
             return self._row_dict(
                 self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -4241,6 +4296,7 @@ class JobStore:
         waited; `error_detail` is where that sentence goes.
         """
         with self._lock:
+            now = time.time()
             result = self._conn.execute(
                 """
                 UPDATE jobs
@@ -4248,8 +4304,15 @@ class JobStore:
                        next_action_at = NULL, updated_at = ?
                  WHERE id = ? AND state = 'failed' AND recovery_state = ?
                 """,
-                (code, detail[:500], time.time(), job_id, RECOVERY_UNKNOWN),
+                (code, detail[:500], now, job_id, RECOVERY_UNKNOWN),
             )
+            if result.rowcount == 1:
+                self._conn.execute(
+                    "UPDATE extension_account_reservations SET state = 'debited', outcome = 'failed', "
+                    "settled_at = COALESCE(settled_at, ?), terminal_at = COALESCE(terminal_at, ?), "
+                    "updated_at = ? WHERE job_id = ? AND state IN ('reserved', 'held')",
+                    (now, now, now, job_id),
+                )
             self._conn.commit()
             return result.rowcount == 1
 
