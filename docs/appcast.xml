@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.328</title>
+      <pubDate>Sat, 05 Dec 2026 17:21:02 +0000</pubDate>
+      <sparkle:version>0.2.328</sparkle:version>
+      <sparkle:shortVersionString>0.2.328</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Free workers no longer get stuck in Needs review after a free Flow image fails.** Zero-credit holds from `0 cr` Flow (`BELUGA`) `error 7` rejects no longer mark the browser worker busy, while paid holds and running jobs still do.
+- **Humanized pacing always on.** Pairs with Story Studio Extension 1.2.5 (3–8 s floor, 5–15 s default) so random pauses between generations can no longer be switched off.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.328/5d64a3b4df22-Gateway.Studio.KH-0.2.328-58da1a32-202612051719.dmg" length="64282834" type="application/octet-stream" sparkle:edSignature="UtF1qFJxdvkhhNfiQid7Kq0K/6yLuDlG7asT1EWukzmSuGxliPsFSw1x41MbWxdqHnxdWKKfAxkmaWT6SsQ3Aw==" />
+    </item>
+    <item>
       <title>Version 0.2.327</title>
       <pubDate>Sat, 05 Dec 2026 15:50:13 +0000</pubDate>
       <sparkle:version>0.2.327</sparkle:version>
