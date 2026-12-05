@@ -714,7 +714,6 @@ final class GatewayController {
                         self.publish(.failed("A gateway from build \(served) is serving \(self.port) and did not stop. Quit Gateway Studio KH, then start it again."))
                         return
                     }
-                    self.isStarting = true
                     self.start()
                     return
                 }
