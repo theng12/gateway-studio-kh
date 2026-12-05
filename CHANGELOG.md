@@ -10,6 +10,13 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.324 — 2026-12-05
+
+- **Flow `BELUGA` 16-reference support (`reference_asset_ids`) & 60-minute asset caching.** Enabled `reference_asset_ids` on Flow browser-extension image lanes (`story-studio-image::BELUGA`, `HARBOR_SEAL`) with `supports_reference_images: true`, `min_reference_images: 1`, live-measured `max_reference_images: 16`, `aspect_ratios: ["16:9", "9:16"]`, `operations: ["text-to-image", "image-to-image"]`, and a 60-minute sliding TTL in `POST /v1/images/source-images` for multi-beat production scripts.
+- **UI/UX modernization & dark-mode consistency:** Consolidated the sidebar to one **Create** hub (`#create:*` / segmented control) and moved **Run test** under **App**; compact **Observed accounts** spending rows with auto-collapsed readiness checklist; 3-tab **Content Packs**; 2-column **Capacity** grid; collapsible **Models → Discover** secondary filters; unified dark-mode palette, button/input styling, compact **Analytics** bars, fixed **Run test** Mac selector layout, wrapping Settings **Data folder** path, and fixed `start()` wedging when replacing an older gateway build.
+
+---
+
 ## 0.2.323 — 2026-12-05
 
 - **Workers UI polish & 1-click Enable spending for all:** Fixed the worker priority selector (`Free (use first)` / `Pro (overflow)`) wrapping onto a separate line from `Test`, `Details`, and `⋯`, added an **Enable spending for all** / **Enable remaining** button to Step 4 of the readiness card, and replaced the multi-paragraph helper text with a concise `1 Chrome profile = 1 worker` guide.

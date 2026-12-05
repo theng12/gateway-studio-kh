@@ -176,15 +176,15 @@ class ImagePayloadRefusalTests(_PayloadChecks):
     def test_too_many_references_refuses(self):
         ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
         paths = []
-        for i in range(5):
+        for i in range(17):
             p = ARTIFACT_DIR / f"ref-{i}.png"
             p.write_bytes(PNG_HEADER)
             paths.append(str(p))
-        req = self._request(_reference_paths=paths, _reference_types=["image/png"] * 5)
+        req = self._request(_reference_paths=paths, _reference_types=["image/png"] * 17)
         with self.assertRaises(BackendError) as caught:
             ChromeExtensionBackend().generate(req)
         self.assertEqual(caught.exception.code, "INVALID_REQUEST")
-        self.assertIn("at most 4", str(caught.exception))
+        self.assertIn("at most 16", str(caught.exception))
 
     def test_unsupported_provider_is_refused_not_overwritten(self):
         """Relay's image contract allows only 'flow'; another provider is a refusal, not a swap."""

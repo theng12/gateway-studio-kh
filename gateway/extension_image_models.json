@@ -7,7 +7,7 @@
     "16:9",
     "9:16"
   ],
-  "max_reference_images": 4,
+  "max_reference_images": 16,
   "models": [
     {
       "key": "BELUGA",
