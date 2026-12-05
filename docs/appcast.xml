@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.325</title>
+      <pubDate>Sat, 05 Dec 2026 13:46:51 +0000</pubDate>
+      <sparkle:version>0.2.325</sparkle:version>
+      <sparkle:shortVersionString>0.2.325</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Automatic scaling across all Hub fleet lanes & Chrome extension workers.** Scaled every Studio Hub modality (`chat`, `tts`, `image`, `music`, `transcription`, `video`) and browser worker lanes automatically without manual Capacity overrides.
+- **Persistent quota, exhaustion & reset tracker.** Added SQLite reset/cadence tracking (`daily`/`weekly`/`monthly`), 12-hour background probing, `0 cr` Flow `BELUGA` allowance on exhausted accounts, reactive limit failover, and **Recheck** / cadence controls in Workers.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.325/f50f4e4f91da-Gateway.Studio.KH-0.2.325-e46834a6-202612051345.dmg" length="65631723" type="application/octet-stream" sparkle:edSignature="6vuNNnd5BoKvAMVHwimRoUKzqKqvtzcqd/IVAZIPKBcEhAd5Jo4ELB2moJgMKNQ/LacQyTyvbCMOuL684cDyAw==" />
+    </item>
+    <item>
       <title>Version 0.2.324</title>
       <pubDate>Sat, 05 Dec 2026 04:26:57 +0000</pubDate>
       <sparkle:version>0.2.324</sparkle:version>
