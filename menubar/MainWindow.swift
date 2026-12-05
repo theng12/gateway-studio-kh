@@ -460,17 +460,18 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         // Analytics is index 15, appended with the section it names — see `build()`.
         "analytics",
         "support",
-        // Appended at 17..18 to keep existing indices untouched.
+        // Appended at 17..19 to keep existing indices untouched.
         "run test",
         "guests",
+        "create",
     ]
 
     /// The View menu follows the sidebar, with What's New last.
     static let viewMenuSections: [(title: String, key: String)] = [
         ("Overview", "1"),
-        ("Image", ""), ("Audio", ""), ("Video", ""), ("Music", ""), ("Subtitle", ""), ("Chat", ""),
+        ("Create", ""),
         ("Models", "4"), ("Voices", "3"), ("Jobs", "2"), ("Analytics", ""), ("Content Packs", ""),
-        ("Providers", "5"), ("Fleet", "6"), ("Run test", ""), ("Guests", ""), ("What's New", ""),
+        ("Providers", "5"), ("Fleet", "6"), ("Guests", ""), ("Run test", ""), ("What's New", ""),
     ]
 
     /// A sidebar row is either a group header or a section.
@@ -496,13 +497,13 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private static let layout: [SidebarRow] = [
         .section(0),
         .header("Create"),
-        .section(3), .section(1), .section(5), .section(4), .section(2), .section(6),
+        .section(19),
         .header("Library"),
         .section(9), .section(8), .section(7), .section(15), .section(13),
         .header("Connection"),
-        .section(10), .section(11), .section(17),
+        .section(10), .section(11),
         .header("App"),
-        .section(18), .section(12),
+        .section(18), .section(12), .section(17),
     ]
 
     private var rowForSection: [Int: Int] {
@@ -519,6 +520,9 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         switch lowered {
         case "pack library": needle = "content packs"
         case "developer-tests", "run-test": needle = "run test"
+        case "audio", "subtitle", "image", "music", "video", "chat", "create":
+            CreateHubSection.shared.selectLane(named: lowered)
+            needle = "create"
         default: needle = lowered
         }
         if let direct = Self.order.firstIndex(of: needle) { return direct }
@@ -585,9 +589,10 @@ final class MainWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             ConsoleSection.analytics,
             // Index 16: reachable from the sidebar footer's Support button, never a sidebar row.
             SupportSection.shared,
-            // Indices 17..18: Run test (Connection) and Guests (App).
+            // Indices 17..19: Run test (App), Guests (App), Create hub (Create).
             ConsoleSection.developerTests,
             ConsoleSection.guests,
+            CreateHubSection.shared,
         ]
 
         let window = NSWindow(

@@ -230,6 +230,105 @@ final class CreateSection: NSObject, AppSection {
     }
 }
 
+/// Single sidebar destination hosting all six Create lanes behind one modality switcher.
+final class CreateHubSection: NSObject, AppSection {
+    static let shared = CreateHubSection()
+
+    let title = "Create"
+    let symbol = "sparkles"
+    let refreshesAutomatically = false
+    private let lanes = CreateSection.all
+    private var selectedIndex = 2 // Image by default
+    private weak var segmented: NSSegmentedControl?
+    private weak var body: NSView?
+
+    private lazy var container: NSView = {
+        let root = NSView()
+        let bar = NSStackView()
+        bar.orientation = .horizontal
+        bar.alignment = .centerY
+        bar.spacing = 8
+        bar.edgeInsets = NSEdgeInsets(top: 12, left: 20, bottom: 8, right: 20)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+
+        let picker = NSSegmentedControl(
+            labels: lanes.map(\.title),
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(pickLane(_:))
+        )
+        picker.selectedSegment = selectedIndex
+        self.segmented = picker
+        bar.addArrangedSubview(picker)
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        let pane = NSView()
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        self.body = pane
+
+        root.addSubview(bar)
+        root.addSubview(divider)
+        root.addSubview(pane)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: root.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            pane.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            pane.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            pane.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            pane.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        mountCurrent()
+        return root
+    }()
+
+    var view: NSView { container }
+
+    func selectLane(named key: String) {
+        _ = container
+        if let idx = lanes.firstIndex(where: {
+            $0.lane.key == key || $0.title.lowercased() == key.lowercased()
+        }) {
+            selectedIndex = idx
+            segmented?.selectedSegment = idx
+            mountCurrent()
+        }
+    }
+
+    @objc private func pickLane(_ sender: NSSegmentedControl) {
+        guard lanes.indices.contains(sender.selectedSegment) else { return }
+        selectedIndex = sender.selectedSegment
+        mountCurrent()
+        lanes[selectedIndex].activated()
+    }
+
+    private func mountCurrent() {
+        guard let body, lanes.indices.contains(selectedIndex) else { return }
+        let child = lanes[selectedIndex].view
+        if child.superview === body { return }
+        body.subviews.forEach { $0.removeFromSuperview() }
+        child.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(child)
+        NSLayoutConstraint.activate([
+            child.topAnchor.constraint(equalTo: body.topAnchor),
+            child.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            child.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+        ])
+    }
+
+    func activated() {
+        _ = container
+        lanes[selectedIndex].activated()
+    }
+}
+
 // MARK: - Workspace
 
 /// One output of the job on screen.

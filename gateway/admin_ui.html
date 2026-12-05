@@ -143,6 +143,10 @@
   }
   select, #m-q, #filter { font-family: inherit; font-size: 13px; }
   select.sm { width: auto; padding: var(--s4) var(--s8); font-size: 12px; line-height: 1.3; }
+  .capacity-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; align-items: start; }
+  .capacity-grid > .card, .capacity-grid > section.provider-section { margin: 0; }
+  .ew-account-row { padding: 10px 12px; margin-bottom: 8px; }
+  .ew-account-detail { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--dim); display: grid; gap: 3px; }
   /* A secret input: masked by default, the eye shows or hides it (same control as the native app). */
   .secret { display: flex; align-items: center; gap: var(--s4); }
   .secret input { flex: 1 1 auto; min-width: 0; }
@@ -1213,28 +1217,7 @@
       <select id="m-location" aria-label="Filter by location (one Mac inside Hub Studio KH)">
         <option value="">All locations</option>
       </select>
-      <select id="m-source" aria-label="Filter by where the model came from">
-        <option value="">Any source</option>
-        <option value="discovered">Discovered</option>
-        <option value="curated">Curated by hand</option>
-        <option value="user">Added by hand</option>
-      </select>
-      <select id="m-lane" aria-label="Filter by free or paid">
-        <option value="">Free or paid</option>
-        <option value="free">Free lanes</option>
-        <option value="paid">Paid lanes</option>
-      </select>
-      <select id="m-privacy" aria-label="Filter by what the provider states about your prompts">
-        <option value="">Any privacy stance</option>
-        <option value="non_private">May retain prompts</option>
-        <option value="unverified">Retention unverified</option>
-        <option value="private">States it is private</option>
-      </select>
-      <select id="m-provider-lane" aria-label="Filter by whether the provider is switched on">
-        <option value="">Provider on or off</option>
-        <option value="on">Provider switched on</option>
-        <option value="off">Provider switched off</option>
-      </select>
+      <button class="sm" type="button" id="m-filters-toggle" aria-expanded="false" onclick="toggleModelFilters()">More filters</button>
       <button class="sm" onclick="clearFilters()">Clear Filters</button>
       <!-- Re-discover, on the page that shows what discovery produced.
            The owner asked for this in as many words: "i prefer a refresh button in the model's
@@ -1257,9 +1240,29 @@
     </div>
     <div class="msg" id="m-rediscover-msg" role="status" aria-live="polite"></div>
 
-    <div class="row controls" style="margin-bottom:12px">
-      <div class="stat" id="m-count">…</div>
-      <div class="spacer"></div>
+    <div class="filters controls" id="m-filters-extra" style="display:none;margin-bottom:12px">
+      <select id="m-source" aria-label="Filter by where the model came from">
+        <option value="">Any source</option>
+        <option value="discovered">Discovered</option>
+        <option value="curated">Curated by hand</option>
+        <option value="user">Added by hand</option>
+      </select>
+      <select id="m-lane" aria-label="Filter by free or paid">
+        <option value="">Free or paid</option>
+        <option value="free">Free lanes</option>
+        <option value="paid">Paid lanes</option>
+      </select>
+      <select id="m-privacy" aria-label="Filter by what the provider states about your prompts">
+        <option value="">Any privacy stance</option>
+        <option value="non_private">May retain prompts</option>
+        <option value="unverified">Retention unverified</option>
+        <option value="private">States it is private</option>
+      </select>
+      <select id="m-provider-lane" aria-label="Filter by whether the provider is switched on">
+        <option value="">Provider on or off</option>
+        <option value="on">Provider switched on</option>
+        <option value="off">Provider switched off</option>
+      </select>
       <span class="ctl"><label class="check inline" for="m-sort">Sort</label>
       <select id="m-sort" aria-label="Sort models">
         <option value="">Catalogue order</option>
@@ -1285,8 +1288,8 @@
       </select></span>
     </div>
 
-    <div class="row" style="margin-bottom:12px">
-      <div class="hint" style="margin:0">Bulk actions cover every match, not only the rows on screen.</div>
+    <div class="row controls" style="margin-bottom:12px">
+      <div class="stat" id="m-count">…</div>
       <div class="spacer"></div>
       <button class="primary sm" id="m-enable-all" onclick="bulk(true)">Enable All Matching</button>
       <button class="sm" id="m-disable-all" onclick="bulk(false)">Disable All Matching</button>
@@ -1335,78 +1338,53 @@
     <div class="tabs" id="provider-tabs" role="group" aria-label="Providers page section"></div>
 
     <div class="pane" id="provider-pane-capacity">
-    <!-- **First, not last.** This was below the provider list, which is twenty-three
-         cards long, so the only way to find the concurrency settings was to scroll
-         past all of them — and the owner went looking and could not find them. A
-         setting nobody can reach is the same defect as a control that does nothing. -->
-    <h2>Concurrency</h2>
-    <p class="hint" style="margin:0 0 12px">
-      How much work runs at once. A blank box means <b>not set</b> — no cap, not a
-      limit of one. Fleet lanes follow the fleet automatically; a number here caps them.
-    </p>
-    <div id="concurrency-msg" class="msg" role="alert" aria-live="polite"></div>
-    <div id="concurrency"></div>
-    <h3 style="margin:24px 0 6px">Model limits you know</h3>
-    <p class="hint" style="margin:0 0 8px">For models whose provider publishes no context window or output allowance. These fill the gap only: a number the provider states always wins. Leave a box blank for "not known".</p>
-    <div id="model-limits-msg" class="msg" role="alert" aria-live="polite"></div>
-    <div id="model-limits"></div>
-    <h3 style="margin:24px 0 6px">Model limits</h3>
-    <p class="hint">Image jobs follow each Hub's model, reference count and physical RAM tier. Defaults and their provenance come from the Hub.</p>
-    <div id="image-limits-msg" class="msg" role="alert" aria-live="polite"></div>
-    <div id="image-limits"></div>
-    
-    <section class="provider-section" id="provider-capacity-queue">
-    <!-- QUEUE
-         The live half of the numbers above. The settings say what *may* run; this
-         says what is waiting, in the order it will be dispatched, and which ceiling
-         is actually holding each lane right now — the pool, the lane cap and each
-         site's own budget, read from the running worker rather than re-derived. A
-         position with no ceiling beside it is a number without a reason. -->
-    <h3>Queue</h3>
-    <p class="hint" style="margin:0 0 12px">
-      Every job <b>waiting</b> right now — accepted but not yet dispatched, deferred or not —
-      in the order the gateway will take them, with each one's position and the size of the
-      queue it sits in. Below that, <b>what each lane can run</b>: how many Macs it is
-      <b>offered</b>, how many it is <b>using</b>, and how many are <b>idle</b> — the figure that
-      makes "jobs waiting while Macs sit free" visible — followed by each site's own budget as the
-      worker last resolved it. A lane whose sites do not report per-machine detail says
-      <b>not reported</b>, never <b>0</b>. A running job is not in this queue at all, so
-      <b>position 3 of 7</b> counts only work still waiting.
-    </p>
-    <div class="row" style="margin:0 0 12px">
-      <div class="stat" id="queue-summary">loading…</div>
-      <div class="spacer"></div>
-      <button class="sm" type="button" onclick="loadQueue()">Refresh Queue</button>
+    <div class="capacity-grid">
+      <section class="card" style="padding:14px">
+        <h2 style="margin-top:0">Concurrency</h2>
+        <p class="hint" style="margin:0 0 12px">
+          How much work runs at once. A blank box means <b>not set</b> (no cap). Fleet lanes follow the fleet unless capped here.
+        </p>
+        <div id="concurrency-msg" class="msg" role="alert" aria-live="polite"></div>
+        <div id="concurrency"></div>
+      </section>
+      <section class="card" style="padding:14px">
+        <h3 style="margin:0 0 6px">Model limits you know</h3>
+        <p class="hint" style="margin:0 0 8px">Fallback context window or output allowance when a provider does not publish one.</p>
+        <div id="model-limits-msg" class="msg" role="alert" aria-live="polite"></div>
+        <div id="model-limits"></div>
+        <h3 style="margin:18px 0 6px">Image model limits</h3>
+        <p class="hint" style="margin:0 0 8px">Image caps follow each Hub's model, reference count and physical RAM tier.</p>
+        <div id="image-limits-msg" class="msg" role="alert" aria-live="polite"></div>
+        <div id="image-limits"></div>
+      </section>
+      <section class="card provider-section" id="provider-capacity-queue" style="padding:14px">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h3 style="margin:0">Queue</h3>
+          <button class="sm" type="button" onclick="loadQueue()">Refresh Queue</button>
+        </div>
+        <p class="hint" style="margin:0 0 10px">
+          Waiting jobs in dispatch order, plus offered, busy and idle capacity per lane.
+        </p>
+        <div class="stat" id="queue-summary" style="margin-bottom:10px">loading…</div>
+        <div id="queue-msg" class="msg" role="alert" aria-live="polite"></div>
+        <div id="queue"></div>
+      </section>
+      <section class="card provider-section" id="provider-capacity-measured" style="padding:14px">
+        <h3 style="margin-top:0">Measured</h3>
+        <p class="hint" style="margin:0 0 10px">
+          Largest completions actually run per model next to stated limits.
+        </p>
+        <div id="measured"></div>
+      </section>
     </div>
-    <div id="queue-msg" class="msg" role="alert" aria-live="polite"></div>
-    <div id="queue"></div>
-    </section>
 
-    <section class="provider-section" id="provider-capacity-measured">
-    <h3>Measured</h3>
-    <p class="hint" style="margin:0 0 12px">
-      What each model has <b>actually carried</b>, from real jobs this gateway has run —
-      not what its maker advertises. The largest completion that really ran is the only
-      figure that answers "can this lane take a bigger ask", so it is shown next to the
-      <b>stated</b> ceiling, which is the maker's number and says whose it is. A dash is
-      <b>unknown</b>, never zero. Nothing here is a guess: a model that has never run is
-      not listed at all.
-    </p>
-    <div id="measured"></div>
-    </section>
-
-    <section class="provider-section" id="provider-capacity-pools">
+    <section class="provider-section" id="provider-capacity-pools" style="margin-top:16px">
     <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:var(--s8)">
       <h3 style="margin:0">Model pools</h3>
       <button class="sm" id="pool-new" onclick="newPool()">New Pool</button>
     </div>
     <p class="hint" style="margin:0 0 12px;max-width:760px">
-      One name for several models, tried in order. A caller saves a single id and the gateway
-      walks the list until one answers, so a spent free lane or a retired model costs a retry
-      instead of the job. A member that runs out of quota is remembered and skipped until its
-      limit resets; if every member is out, the one that comes back soonest is tried. In a pool
-      with free and paid members, paid ones are used only when the free ones are out for the day or busy for 15 minutes;
-      a free member that is only on a per-minute limit is waited for instead. Edits take effect at once.
+      One name for several models, tried in order (free members before paid overflow; out-of-quota members rest until reset).
     </p>
     <div id="pool-editor"></div>
     <div id="pools"></div>
@@ -1551,6 +1529,9 @@
       <p id="packs-intro">Packs you add are available to Story Studio KH. Set up the private shelf once if it is not there yet;
       nothing is installed until you choose to download it in Story Studio KH.</p></div>
 
+    <div class="tabs" id="packs-tabs" role="group" aria-label="Content Packs section"></div>
+
+    <div class="pane" id="packs-pane-shelf">
     <div class="pack-panel" id="packs-panel-setup" hidden>
     <section class="card shelf-section" id="shelf-setup-section" aria-labelledby="shelf-setup-heading">
       <div class="body">
@@ -1568,40 +1549,6 @@
 
     </div>
 
-    <section class="card shelf-section" id="footage-section" aria-labelledby="footage-heading">
-      <div class="body">
-        <div class="shelf-meta"><h2 id="footage-heading">Footage library</h2>
-          <span id="footage-quota" class="badge">Reading…</span></div>
-        <p>Stock footage and clips your Macs generate, kept once by content (sha256) so a clip is
-          never fetched or rendered twice. Story Studio KH reads this library and downloads on pick;
-          it cannot change it.</p>
-        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-          <span class="hint" id="footage-root">Folder: reading…</span>
-          <button class="sm" type="button" onclick="openFootageRoot()">Choose folder</button>
-        </div>
-        <div class="row" style="margin-top:10px">
-          <input id="footage-search" type="search" placeholder="Search the library and free stock…" style="flex:1">
-          <button class="sm" type="button" onclick="searchFootage(this)">Search</button>
-        </div>
-        <div id="footage-msg" class="msg" role="status" aria-live="polite"></div>
-        <div id="footage-rows"><div class="empty">Reading the library…</div></div>
-        <h3 style="margin:18px 0 8px">Stock sources</h3>
-        <p class="hint">Free sources are on by default. A source that needs a key is off until its key is saved
-          and its switch is on; the cost line is shown before anything is fetched.</p>
-        <div id="footage-sources"><div class="empty">Reading sources…</div></div>
-      </div>
-    </section>
-    <!-- The folder picker: browse, then choose. No typed path exists anywhere (owner, 0.2.257). -->
-    <dialog id="footage-root-dialog" aria-labelledby="footage-root-heading">
-      <h2 id="footage-root-heading">Choose the footage library folder</h2>
-      <p class="hint" id="footage-root-path">Mounted folders</p>
-      <div id="footage-root-list" style="max-height:320px;overflow:auto;margin:8px 0"></div>
-      <div class="row" style="margin-top:8px">
-        <button class="primary sm" type="button" id="footage-root-use" onclick="useFootageFolder()">Use this folder</button>
-        <button class="sm" type="button" onclick="document.getElementById('footage-root-dialog').close()">Cancel</button>
-      </div>
-      <div id="footage-root-msg" class="msg" role="status" aria-live="polite"></div>
-    </dialog>
     <div class="pack-panel" id="packs-panel-shelved">
     <section class="card shelf-section" aria-labelledby="received-heading">
       <div class="body">
@@ -1625,6 +1572,64 @@
         <div id="shelf-releases" style="margin-top:12px"></div>
       </div>
     </section>
+    </div>
+    </div><!-- /packs-pane-shelf -->
+
+    <div class="pane" id="packs-pane-footage" style="display:none">
+    <section class="card shelf-section" id="footage-section" aria-labelledby="footage-heading">
+      <div class="body">
+        <div class="shelf-meta"><h2 id="footage-heading">Footage library</h2>
+          <span id="footage-quota" class="badge">Reading…</span></div>
+        <p>Stock footage and clips your Macs generate, kept once by content (sha256) so a clip is
+          never fetched or rendered twice. Story Studio KH reads this library and downloads on pick;
+          it cannot change it.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <span class="hint" id="footage-root">Folder: reading…</span>
+          <button class="sm" type="button" onclick="openFootageRoot()">Choose folder</button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <input id="footage-search" type="search" placeholder="Search the library and free stock…" style="flex:1">
+          <button class="sm" type="button" onclick="searchFootage(this)">Search</button>
+        </div>
+        <div id="footage-msg" class="msg" role="status" aria-live="polite"></div>
+        <div id="footage-rows"><div class="empty">Reading the library…</div></div>
+        <h3 style="margin:18px 0 8px">Stock sources</h3>
+        <p class="hint">Free sources are on by default. A source that needs a key is off until its key is saved
+          and its switch is on; the cost line is shown before anything is fetched.</p>
+        <div id="footage-sources"><div class="empty">Reading sources…</div></div>
+      </div>
+    </section>
+    </div><!-- /packs-pane-footage -->
+
+    <div class="pane" id="packs-pane-archives" style="display:none">
+    <section class="card shelf-section" id="archive-bank-section" aria-labelledby="archive-bank-heading">
+      <div class="body">
+        <h2 id="archive-bank-heading">Preserved archives</h2>
+        <p>Keep an exact copy of a <code>.sspack</code> here without adding it to the shelf.
+        Possession of the file is enough to install it; the shelf is optional. Nothing is installed or published here.</p>
+        <label for="archive-preserve-files">Pack file (.sspack, up to 50 MiB each)</label>
+        <input id="archive-preserve-files" type="file" accept=".sspack" multiple>
+        <div class="row" style="margin-top:12px">
+          <button id="archive-preserve-add" class="primary" onclick="preservePackArchives(this)">Preserve Archives</button>
+          <button id="archive-refresh" onclick="loadPreservedArchives()">Refresh Archive Bank</button>
+        </div>
+        <div id="archive-preserve-message" class="msg" role="status" aria-live="polite"></div>
+        <div id="archive-bank-list" style="margin-top:12px" aria-live="polite"></div>
+      </div>
+    </section>
+    </div><!-- /packs-pane-archives -->
+
+    <!-- The folder picker: browse, then choose. No typed path exists anywhere (owner, 0.2.257). -->
+    <dialog id="footage-root-dialog" aria-labelledby="footage-root-heading">
+      <h2 id="footage-root-heading">Choose the footage library folder</h2>
+      <p class="hint" id="footage-root-path">Mounted folders</p>
+      <div id="footage-root-list" style="max-height:320px;overflow:auto;margin:8px 0"></div>
+      <div class="row" style="margin-top:8px">
+        <button class="primary sm" type="button" id="footage-root-use" onclick="useFootageFolder()">Use this folder</button>
+        <button class="sm" type="button" onclick="document.getElementById('footage-root-dialog').close()">Cancel</button>
+      </div>
+      <div id="footage-root-msg" class="msg" role="status" aria-live="polite"></div>
+    </dialog>
     <!-- Retiring and removing customers' copies are two decisions, so they are asked separately:
          one checkbox, unticked every time this opens, and Cancel closes without doing anything. -->
     <dialog id="shelf-retire-dialog" aria-labelledby="shelf-retire-heading">
@@ -1649,24 +1654,6 @@
         <button id="shelf-remove-cancel" onclick="cancelShelfRemove()">Cancel</button>
       </div>
     </dialog>
-
-    </div>
-
-    <section class="card shelf-section" id="archive-bank-section" aria-labelledby="archive-bank-heading">
-      <div class="body">
-        <h2 id="archive-bank-heading">Preserved archives</h2>
-        <p>Keep an exact copy of a <code>.sspack</code> here without adding it to the shelf.
-        Possession of the file is enough to install it; the shelf is optional. Nothing is installed or published here.</p>
-        <label for="archive-preserve-files">Pack file (.sspack, up to 50 MiB each)</label>
-        <input id="archive-preserve-files" type="file" accept=".sspack" multiple>
-        <div class="row" style="margin-top:12px">
-          <button id="archive-preserve-add" class="primary" onclick="preservePackArchives(this)">Preserve Archives</button>
-          <button id="archive-refresh" onclick="loadPreservedArchives()">Refresh Archive Bank</button>
-        </div>
-        <div id="archive-preserve-message" class="msg" role="status" aria-live="polite"></div>
-        <div id="archive-bank-list" style="margin-top:12px" aria-live="polite"></div>
-      </div>
-    </section>
 
   </section>
   <!-- GUESTS (owner only; a guest never sees this page and the server refuses it) -->
@@ -2065,12 +2052,7 @@ const NAV = [
   // Mac app, and a sidebar row that only says "that is in the app" is a dead end (an old
   // `#overview` link still lands on the honest note, titled Overview).
   { group: 'Create', items: [
-    { view: 'create', create: 'audio', label: 'Audio', icon: 'audio' },
-    { view: 'create', create: 'subtitle', label: 'Subtitle', icon: 'subtitle' },
-    { view: 'create', create: 'image', label: 'Image', icon: 'image' },
-    { view: 'create', create: 'music', label: 'Music', icon: 'music' },
-    { view: 'create', create: 'video', label: 'Video', icon: 'video' },
-    { view: 'create', create: 'chat', label: 'Chat', icon: 'chat' },
+    { view: 'create', label: 'Create', icon: 'sparkle' },
   ] },
   { group: 'Library', items: [
     { view: 'jobs', label: 'Jobs', icon: 'jobs' },
@@ -2082,12 +2064,12 @@ const NAV = [
   { group: 'Connection', items: [
     { view: 'providers', label: 'Providers', icon: 'providers' },
     { view: 'fleet', label: 'Fleet', icon: 'fleet' },
-    { view: 'developer-tests', label: 'Run test', icon: 'settings' },
   ] },
   { group: 'App', items: [
     // What's New is the footer pill's own door (the standard bottom-left pill), not a second row.
     { view: 'guests', label: 'Guests', icon: 'person' },
     { view: 'settings', label: 'Settings', icon: 'settings' },
+    { view: 'developer-tests', label: 'Run test', icon: 'settings' },
   ] },
 ];
 
@@ -2218,8 +2200,11 @@ function setView(view) {
   }
   if (typeof document.querySelectorAll === 'function') {
     document.querySelectorAll('.nav-row').forEach(row => {
-      if (row.dataset && row.dataset.value === active) row.setAttribute('aria-current', 'page');
-      else row.removeAttribute('aria-current');
+      if (row.dataset && (row.dataset.value === active || (view === 'create' && row.dataset.value === 'create'))) {
+        row.setAttribute('aria-current', 'page');
+      } else {
+        row.removeAttribute('aria-current');
+      }
     });
   }
   for (const id of ['fleet', 'jobs', 'analytics', 'voices', 'models', 'providers', 'create', 'packs', 'guests', 'whatsnew', 'settings', 'developer-tests', 'missing']) {
@@ -2232,7 +2217,7 @@ function setView(view) {
   else if (view === 'voices') loadVoiceTags();
   else if (view === 'models') { loadModels(); loadFreshness(); }
   else if (view === 'providers') { loadProviders(); loadConcurrency(); loadMeasured(); loadQueue(); }
-  else if (view === 'packs') { loadContentShelf(); loadPreservedArchives(); loadFootage(); }
+  else if (view === 'packs') { if (typeof selectPacksTab === 'function') selectPacksTab(packsTab); loadContentShelf(); loadPreservedArchives(); loadFootage(); }
   else if (view === 'fleet') loadFleet();
   else if (view === 'settings') loadSettingsPage();
   else if (view === 'jobs') loadJobs();
@@ -2365,6 +2350,29 @@ let shelfKindFilter = 'all';
 // A pack is built outside the app and arrives as one `.sspack`, exactly as a
 // customer receives one. So there is no authoring mode here: set the shelf up once
 // if it does not exist, then add packs and see them.
+const PACKS_TABS = [
+  { key: 'shelf', title: 'Shelf & Received', icon: 'packs', hint: 'Private shelf releases and incoming .sspack files' },
+  { key: 'footage', title: 'Library & Stock', icon: 'video', hint: 'Local footage library and free/paid stock sources' },
+  { key: 'archives', title: 'Archives', icon: 'models', hint: 'Preserved .sspack archive copies' },
+];
+let packsTab = 'shelf';
+
+function selectPacksTab(key) {
+  if (!PACKS_TABS.some(t => t.key === key)) key = 'shelf';
+  packsTab = key;
+  for (const t of PACKS_TABS) {
+    const pane = document.getElementById(`packs-pane-${t.key}`);
+    if (pane) pane.style.display = t.key === key ? '' : 'none';
+  }
+  const strip = document.getElementById('packs-tabs');
+  if (strip) {
+    strip.innerHTML = PACKS_TABS.map(t =>
+      `<button type="button" data-pack-tab="${t.key}" aria-pressed="${t.key === packsTab}" title="${esc(t.hint)}"
+               onclick="selectPacksTab('${t.key}')">${navIcon(t.icon)}${esc(t.title)}</button>`
+    ).join('');
+  }
+}
+
 function applyPacksMode() {
   // Set up first only while there is no shelf, because an add has nowhere to land
   // until there is one. Once it exists, the only view is the packs and the one add
@@ -4088,6 +4096,18 @@ function flash(text) {
   setTimeout(() => { el.innerHTML = previous; }, 2500);
 }
 
+function toggleModelFilters() {
+  const extra = document.getElementById('m-filters-extra');
+  const btn = document.getElementById('m-filters-toggle');
+  if (!extra) return;
+  const open = extra.style.display === 'none' || !extra.style.display;
+  extra.style.display = open ? '' : 'none';
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(open));
+    btn.textContent = open ? 'Fewer filters' : 'More filters';
+  }
+}
+
 function clearFilters() {
   // **What hides rows**: the search, provider, location and the four stance filters. Sorting,
   // grouping and page size decide how the list is drawn, so "Show all" leaves them alone.
@@ -5213,23 +5233,47 @@ function ewReset(account) {
   return `${ewAt(account.reset_at)}${account.fresh === true ? '' : ' (stale)'}`;
 }
 
-function ewAccountCard(a) {
+function ewAccountCard(a, index = 0) {
   const off = a.gateway_enabled ? 'ON' : 'OFF';
+  const spendingTone = a.gateway_enabled ? 'ok' : 'bad';
+  const freshTone = a.fresh === true ? 'ok' : 'warn';
+  const workersList = Array.isArray(a.workers) && a.workers.length ? a.workers.join(', ') : '';
+  const heading = workersList
+    ? `<b>${esc(workersList)}</b> <span class="hint">${esc(a.provider)} · ${esc(a.account_id)}</span>`
+    : `<b>${esc(a.provider)} · ${esc(a.account_id)}</b>`;
   const toggle = IN_APP
     ? `<button class="sm" type="button" data-ew-provider="${esc(a.provider)}" data-ew-account="${esc(a.account_id)}" data-ew-enabled="${a.gateway_enabled ? '1' : '0'}" onclick="ewAccountToggle(this.dataset.ewProvider, this.dataset.ewAccount, this.dataset.ewEnabled === '1', this)">${a.gateway_enabled ? 'Disable spending' : 'Enable spending'}</button>`
     : '';
-  return `<div class="card">
-    <div class="row" style="justify-content:space-between">
-      <b>${esc(a.provider)} · ${esc(a.account_id)}</b>
-      <span><span class="badge">spending ${off}</span> <span class="badge">${a.fresh === true ? 'fresh' : 'stale'}</span></span>
+  const detailId = `ew-acct-detail-${index}`;
+  return `<div class="card ew-account-row">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:12px;flex-wrap:nowrap">
+      <div style="min-width:0">
+        <div class="row" style="gap:6px;align-items:center">
+          ${heading}
+          <span class="badge ${spendingTone}">spending ${off}</span>
+          <span class="badge ${freshTone}">${a.fresh === true ? 'fresh' : 'stale'}</span>
+        </div>
+        <div class="hint" style="margin-top:4px">Balance: ${ewBalance(a.balance)} · reset: ${ewReset(a)}${a.plan ? ` · Plan: ${esc(a.plan)}` : ''}</div>
+      </div>
+      <div class="row" style="gap:6px;flex:0 0 auto;flex-wrap:nowrap;align-items:center">
+        <button class="sm" type="button" aria-expanded="false" aria-controls="${detailId}" onclick="toggleEwAccountDetail(${index}, this)">Details</button>
+        ${toggle}
+      </div>
     </div>
-    <div>Source: ${esc(a.source)} · observed ${ewAgo(a.observed_at)}</div>
-    <div>Connection: ${esc(a.connection)} · sign-in: ${esc(a.sign_in)}</div>
-    <div>Readiness: ${esc(a.readiness)} · activity: ${esc(a.activity)}</div>
-    <div>Balance: ${ewBalance(a.balance)} · reset: ${ewReset(a)}</div>
-    ${a.plan ? `<div>Plan: ${esc(a.plan)}</div>` : ''}
-    ${toggle}
+    <div class="ew-account-detail" id="${detailId}" hidden>
+      <div>Source: ${esc(a.source)} · observed ${ewAgo(a.observed_at)}</div>
+      <div>Connection: ${esc(a.connection)} · sign-in: ${esc(a.sign_in)}</div>
+      <div>Readiness: ${esc(a.readiness)} · activity: ${esc(a.activity)}</div>
+    </div>
   </div>`;
+}
+
+function toggleEwAccountDetail(index, button) {
+  const panel = document.getElementById(`ew-acct-detail-${index}`);
+  if (!panel) return;
+  panel.hidden = !panel.hidden;
+  button.textContent = panel.hidden ? 'Details' : 'Hide details';
+  button.setAttribute?.('aria-expanded', String(!panel.hidden));
 }
 
 function ewPacing(pacing) {
@@ -5247,10 +5291,12 @@ function ewWorkerState(w) {
     <div>Pacing: ${ewPacing(s.pacing)} actual · ${desired} desired · next eligible: ${s.next_eligible_at == null ? 'unknown' : ewAt(s.next_eligible_at)}</div>`;
 }
 
-function ewCard(w, index = 0) {
+function ewCard(w, index = 0, account = null) {
   const credits = w.credits
     ? `${esc(w.credits.value)} Flow credits <span class="hint">(${esc(w.credits.source)}, ${esc(w.credits.observedAt)})</span>`
-    : 'credits unknown';
+    : (account && account.balance
+      ? `${ewBalance(account.balance)}${account.gateway_enabled ? '' : ' · spending OFF'}`
+      : 'credits unknown');
   const key = w.has_live_token ? 'paired' : (w.revoked_at != null ? 'unpaired' : 'no token');
   const job = w.current_job
     ? `${esc(w.current_job.jobId)} — ${esc(w.current_job.phase || 'claimed')}${w.current_job.message ? ': ' + esc(w.current_job.message) : ''}`
@@ -5646,13 +5692,29 @@ function renderEwReadiness(data, providersList) {
   }
 
   const allReady = passed === 4;
+  const collapseBtn = allReady
+    ? `<button class="sm" type="button" id="ew-readiness-toggle" aria-expanded="false" aria-controls="ew-readiness-body" onclick="toggleEwReadiness(this)">Show checklist</button>`
+    : '';
   box.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:0">
-    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+    <div class="row" style="justify-content:space-between;align-items:center${allReady ? '' : ';margin-bottom:6px'}">
       <b>Browser worker readiness</b>
-      <span class="badge ${allReady ? 'ok' : 'warn'}">${allReady ? 'All 4 ready' : `${passed} of 4 ready`}</span>
+      <span class="row" style="gap:6px;align-items:center">
+        <span class="badge ${allReady ? 'ok' : 'warn'}">${allReady ? 'All 4 ready' : `${passed} of 4 ready`}</span>
+        ${collapseBtn}
+      </span>
     </div>
-    ${gates.join('')}
+    <div id="ew-readiness-body"${allReady ? ' hidden' : ''}>${gates.join('')}</div>
   </div>`;
+}
+
+function toggleEwReadiness(button) {
+  const body = document.getElementById('ew-readiness-body');
+  if (!body) return;
+  body.hidden = !body.hidden;
+  if (button) {
+    button.textContent = body.hidden ? 'Show checklist' : 'Hide checklist';
+    button.setAttribute?.('aria-expanded', String(!body.hidden));
+  }
 }
 
 async function loadExtensionWorkers() {
@@ -5704,16 +5766,19 @@ async function loadExtensionWorkers() {
         ? `<span class="dot"></span>${workers.length} worker${workers.length === 1 ? '' : 's'} · ${online} online · ${paired} paired · held jobs are never re-sent`
         : '<span class="dot warn"></span>No browser worker is paired' + (IN_APP ? ' — Pair a worker adds one.' : ' — pair one in the Gateway Studio KH app on this Mac.');
     }
-    root.innerHTML = workers.length ? workers.map((w, i) => ewCard(w, i)).join('')
+    const seenAcct = new Set();
+    const accountRows = (data.accounts || []).filter(a => {
+      const key = `${a.provider}\u0000${a.account_id}`;
+      return seenAcct.has(key) ? false : (seenAcct.add(key), true);
+    });
+    const accountByWorker = new Map();
+    for (const acct of accountRows) {
+      for (const wid of (acct.workers || [])) accountByWorker.set(wid, acct);
+    }
+    root.innerHTML = workers.length ? workers.map((w, i) => ewCard(w, i, accountByWorker.get(w.worker_id))).join('')
       : `<div class="empty">No browser worker is paired yet.${IN_APP ? ' Use Pair a worker above.' : ' Pair one in the Gateway Studio KH app on this Mac.'}</div>`;
     if (accounts) {
-      // The backend already dedupes by (provider, account_id); keep it so if a view ever repeats one.
-      const seen = new Set();
-      const rows = (data.accounts || []).filter(a => {
-        const key = `${a.provider}\u0000${a.account_id}`;
-        return seen.has(key) ? false : (seen.add(key), true);
-      });
-      accounts.innerHTML = rows.length ? rows.map(ewAccountCard).join('')
+      accounts.innerHTML = accountRows.length ? accountRows.map((a, i) => ewAccountCard(a, i)).join('')
         : '<div class="empty">No shared account has been observed yet. New accounts start OFF.</div>';
     }
   } catch (e) {

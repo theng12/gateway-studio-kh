@@ -59,11 +59,11 @@ test('the sidebar carries the native groups, in the native order', () => {
     'Overview must not be a sidebar dead end in the browser');
   const labels = index => Array.from(NAV[index].items, item => item.label);
   const views = index => Array.from(NAV[index].items, item => item.view);
-  assert.deepEqual(labels(0), ['Audio', 'Subtitle', 'Image', 'Music', 'Video', 'Chat']);
+  assert.deepEqual(labels(0), ['Create']);
   assert.deepEqual(views(1), ['jobs', 'voices', 'models', 'analytics', 'packs']);
-  assert.deepEqual(views(2), ['providers', 'fleet', 'developer-tests']);
-  assert.deepEqual(views(3), ['guests', 'settings'],
-    "What's New left the sidebar for the standard footer pill (one door, not two)");
+  assert.deepEqual(views(2), ['providers', 'fleet']);
+  assert.deepEqual(views(3), ['guests', 'settings', 'developer-tests'],
+    "What's New left the sidebar for the standard footer pill; Run test lives under App alongside Settings");
 });
 
 test('every row opens a page this console has, or says where the page lives', () => {

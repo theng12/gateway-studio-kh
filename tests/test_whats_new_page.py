@@ -143,8 +143,8 @@ class TheSidebarReachesWhatsNewTest(unittest.TestCase):
         self.assertTrue(rows, "the sidebar layout is gone")
         self.assertNotIn(".section(14)", rows, "What's New is still a sidebar row")
         app = rows.index('.header("App")')
-        self.assertEqual(rows[app + 1:], [".section(18), .section(12)"],
-                         "the App group should hold Fleet Trash and Settings")
+        self.assertEqual(rows[app + 1:], [".section(18), .section(12), .section(17)"],
+                         "the App group should hold Guests, Settings and Run test")
         self.assertIn("SidebarPillButton(title: \"\", target: self, action: #selector(openWhatsNew))",
                       self.source, "the version pill no longer opens the notes")
 

@@ -227,7 +227,7 @@ test('observed accounts keep unknown/stale honest and readiness apart from activ
   const { context, nodes } = page({ answers: [{ workers: [], accounts: [ACCOUNT, ACCOUNT] }] });
   await context.loadExtensionWorkers();
   const html = nodes['ew-accounts'].innerHTML;
-  assert.equal(html.match(/<div class="card">/g).length, 1, 'a repeated row is drawn once');
+  assert.equal(html.match(/<div class="card\b[^>]*>/g).length, 1, 'a repeated row is drawn once');
   assert.match(html, /spending OFF/);
   assert.match(html, /stale/);
   assert.match(html, /Source: flow\.account · observed/);
@@ -430,4 +430,35 @@ test('ewEnableAllAccounts enables every disabled observed account and readiness 
   assert.deepEqual(calls[1], ['/extension-workers/accounts/enabled', 'PUT', JSON.stringify({ provider: 'flow', account_id: 'free-2', enabled: true })]);
   assert.match(nodes['ew-msg'].textContent, /Spending enabled for 2 observed accounts/);
   assert.ok(source.includes('Enable spending for all'), 'Step 4 readiness renders Enable spending for all button');
+});
+
+test('Phase 1: ewAccountCard shows worker name, semantic badges, collapsible details, and balanced ewCard', () => {
+  const { context, nodes } = page();
+  const cardHtml = context.ewAccountCard({
+    ...ACCOUNT,
+    workers: ['ly38363638'],
+    gateway_enabled: true,
+    fresh: true,
+    balance: { value: 1050, unit: 'credits', fresh: true },
+  }, 0);
+  assert.match(cardHtml, /<b>ly38363638<\/b>/);
+  assert.match(cardHtml, /badge ok">spending ON<\/span>/);
+  assert.match(cardHtml, /id="ew-acct-detail-0" hidden/);
+  assert.match(cardHtml, /1050 credits/);
+
+  const workerHtml = context.ewCard({ ...WORKER, credits: null }, 0, {
+    gateway_enabled: true,
+    balance: { value: 50, unit: 'credits', fresh: true },
+  });
+  assert.match(workerHtml, /50 credits/, 'observed account balance surfaces on worker row when credits telemetry is absent');
+
+  const readyBox = el();
+  nodes['ew-readiness'] = readyBox;
+  context.renderEwReadiness({
+    enabled: true,
+    workers: [{ worker_id: 'w1', has_live_token: true, online: true, control: { dispatchEnabled: true } }],
+    accounts: [{ provider: 'flow', account_id: 'a1', gateway_enabled: true, fresh: true }],
+  }, [{ id: 'p1', kind: 'chrome_extension', enabled: true }]);
+  assert.match(readyBox.innerHTML, /All 4 ready/);
+  assert.match(readyBox.innerHTML, /id="ew-readiness-body" hidden/, 'completed readiness checklist auto-collapses');
 });
