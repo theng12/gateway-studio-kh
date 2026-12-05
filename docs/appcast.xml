@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.326</title>
+      <pubDate>Sat, 05 Dec 2026 14:46:37 +0000</pubDate>
+      <sparkle:version>0.2.326</sparkle:version>
+      <sparkle:shortVersionString>0.2.326</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Unblock `0 cr` Flow `BELUGA` claims & auto-settle `HOLD_EXPIRED` reservations.** Automatically settles orphaned `held` extension-account reservations whose job already hit `HOLD_EXPIRED` with no recovery hold, settles `0`-credit holds on `close_recovery_hold` and `expire_hold`, ensures `0 cr` jobs never block on `0`-credit holds, and checks account-bound paid holds accurately in `extension_account_worker_busy`.
+- **Paid-slot readiness & Clear hold UI button.** Excludes `needs_reconciliation` accounts from paid `video` / `audio` `ready_worker_count` scaling capacity and adds a **Needs review** badge + **Clear hold** button on worker and observed-account cards in the admin UI.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.326/bbc48c1f5fae-Gateway.Studio.KH-0.2.326-e8171163-202612051444.dmg" length="65495930" type="application/octet-stream" sparkle:edSignature="6j4zCH+CqVE7h3XK+jvcyr+WxTkkJx6t9tk9vuUh4rZHEk0GH3ue5+tS8/JgK1OyodYkK4tEtgYoHUBeSrJ9BQ==" />
+    </item>
+    <item>
       <title>Version 0.2.325</title>
       <pubDate>Sat, 05 Dec 2026 13:46:51 +0000</pubDate>
       <sparkle:version>0.2.325</sparkle:version>
