@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.331</title>
+      <pubDate>Sun, 06 Dec 2026 06:26:35 +0000</pubDate>
+      <sparkle:version>0.2.331</sparkle:version>
+      <sparkle:shortVersionString>0.2.331</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Remote Multi-Mac Join Fleet (`gwe_...` / `fleet-enroll`):** Generates reusable 24 h Fleet Join Codes in Gateway's Workers panel so secondary Macs enroll worker tokens (`ekw_...`) and a scoped manager token (`ewm_...`) in one step over LAN or Tailscale.
+- **Consecutive-Failure Circuit Breaker, Machine Grouping & Push Alerts:** Cools down workers after 5 consecutive non-quota failures (`15m -> 30m -> 60m`), groups/searches Workers by Mac (`machine_id`/`machine_name`), and sends cooldown-deduplicated Discord, Telegram, or generic webhook alerts.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.331/c78bf24891b4-Gateway.Studio.KH-0.2.331-bc9e77fb-202612060626.dmg" length="65372640" type="application/octet-stream" sparkle:edSignature="h6GhPQDLuFF1Q9a9a9JDQ5r0Fn2/MmmRf21Wtlx7U26ZJEc5cBpiPIOHS6c28cGweKtKXTKrca/vQcmrYmeYBg==" />
+    </item>
+    <item>
       <title>Version 0.2.330</title>
       <pubDate>Sun, 06 Dec 2026 04:25:16 +0000</pubDate>
       <sparkle:version>0.2.330</sparkle:version>
