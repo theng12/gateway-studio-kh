@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.330</title>
+      <pubDate>Sun, 06 Dec 2026 04:25:16 +0000</pubDate>
+      <sparkle:version>0.2.330</sparkle:version>
+      <sparkle:shortVersionString>0.2.330</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Loopback Relay manager auto-pair (`POST /admin/api/extension-workers/pair-manager`):** Lets Relay automatically mint and refresh its scoped manager token (`ewm_...`) so newly paired machines connect and report live credits/status with zero manual copying.
+- **Auto-enable spending & Fleet Attention & Version Audit:** Defaults `extension_auto_enable_spending` to on for new accounts (preserving manually disabled accounts), persists worker `extensionVersion`, and adds a compact fleet banner highlighting sign-in attention, outdated extension versions, and offline/missing-Flow-tab workers.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.330/09aaffd9cbfa-Gateway.Studio.KH-0.2.330-c721299b-202612060424.dmg" length="64867317" type="application/octet-stream" sparkle:edSignature="Z1VxWVWVZO3APJUJDsX5OXSOjUuQ+AHSK8UA+LSbkvb5yMntw+V/gamPLOzoeu8shbSwIOH65v0tQf4Br0bFCw==" />
+    </item>
+    <item>
       <title>Version 0.2.329</title>
       <pubDate>Sun, 06 Dec 2026 03:10:54 +0000</pubDate>
       <sparkle:version>0.2.329</sparkle:version>
