@@ -976,6 +976,7 @@
 
     <!-- Groups: one row a Mac, Not working first. Sites live on their own tab. -->
     <div class="fleet-pane" id="fleet-pane-groups">
+      <div id="fleet-mac-health" style="margin-bottom:12px" hidden></div>
       <div class="row stat" id="fleet-summary"></div>
       <div id="fleet-body"><div class="empty">Reading the fleet…</div></div>
     </div>
@@ -1021,6 +1022,8 @@
     <!-- Locations: the roster and its owner controls. -->
     <div class="fleet-pane" id="fleet-pane-locations" hidden>
       <div class="stat" id="fleet-locations-status"></div>
+      <div id="fleet-controller-join" style="margin-bottom:12px" hidden></div>
+      <div id="fleet-claim-pool" style="margin-bottom:12px" hidden></div>
       <div class="row" style="justify-content:flex-end;margin:0 0 var(--s12)">
         <button type="button" class="primary sm" onclick="openAddLocation()">+ Add location</button>
       </div>
@@ -1028,9 +1031,10 @@
       <div class="tablewrap" id="fleet-locations-wrap"></div>
       <dialog id="fleet-add-location" aria-labelledby="fleet-add-location-title">
         <h2 id="fleet-add-location-title">Add a location</h2>
-        <p class="hint">A controller on your network running Hub Studio KH. The token is that Mac's fleet token.</p>
+        <p class="hint">Paste a Hub connect bundle from Hub Studio KH, or fill in the address and fleet token manually.</p>
+        <label>Connect bundle <textarea id="fleet-add-bundle" rows="2" autocomplete="off" spellcheck="false" placeholder="Optional: paste Hub connect bundle (base64url or JSON)…"></textarea></label>
         <label>Name <input id="fleet-add-label" autocomplete="off"></label>
-        <label>Address <input id="fleet-add-url" type="url" required placeholder="http://10.0.0.5:47873"></label>
+        <label>Address <input id="fleet-add-url" type="url" placeholder="http://10.0.0.5:47873"></label>
         <label>Fleet token <span class="secret"><input id="fleet-add-token" type="password" autocomplete="new-password"><button type="button" class="eye" title="Show" aria-label="Show" onclick="toggleSecret(this)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></span></label>
         <div class="row" style="margin-top:12px">
           <button class="primary" type="button" onclick="addFleetLocation(this)">Add location</button>
@@ -2233,7 +2237,7 @@ function setView(view) {
   else if (view === 'models') { loadModels(); loadFreshness(); }
   else if (view === 'providers') { loadProviders(); loadConcurrency(); loadMeasured(); loadQueue(); }
   else if (view === 'packs') { if (typeof selectPacksTab === 'function') selectPacksTab(packsTab); loadContentShelf(); loadPreservedArchives(); loadFootage(); }
-  else if (view === 'fleet') loadFleet();
+  else if (view === 'fleet') { loadFleet(); if (typeof loadFleetMacHealth === 'function') loadFleetMacHealth(); }
   else if (view === 'settings') loadSettingsPage();
   else if (view === 'jobs') loadJobs();
   else if (view === 'analytics') loadAnalytics();
@@ -10085,24 +10089,243 @@ function closeAddLocation() {
 }
 
 async function addFleetLocation(button) {
-  const label = document.getElementById('fleet-add-label').value.trim();
-  const url = document.getElementById('fleet-add-url').value.trim();
-  const token = document.getElementById('fleet-add-token').value.trim();
-  if (!url) { fleetLocationNote('An address is required.'); return; }
+  const bundleEl = document.getElementById('fleet-add-bundle');
+  const labelEl = document.getElementById('fleet-add-label');
+  const urlEl = document.getElementById('fleet-add-url');
+  const tokenEl = document.getElementById('fleet-add-token');
+  const bundle = (bundleEl ? bundleEl.value : '').trim();
+  const label = (labelEl ? labelEl.value : '').trim();
+  const url = (urlEl ? urlEl.value : '').trim();
+  const token = (tokenEl ? tokenEl.value : '').trim();
+  if (!bundle && !url) { fleetLocationNote('Paste a connect bundle or enter an address.'); return; }
   button.disabled = true;
   fleetLocationNote('Connecting…');
   try {
+    const body = bundle ? { bundle, ...(label ? { label } : {}) } : { label, url, token };
     const result = await api('/fleet/controllers', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label, url, token }) });
-    ['fleet-add-label', 'fleet-add-url', 'fleet-add-token'].forEach(id => { document.getElementById(id).value = ''; });
+      body: JSON.stringify(body) });
+    [bundleEl, labelEl, urlEl, tokenEl].forEach(el => { if (el) el.value = ''; });
     const detail = result.credential?.detail || '';
     const discovery = result.discovery_error ? ` Its models could not be read yet — ${result.discovery_error}`
       : result.discovered != null ? ` Discovered ${result.discovered} models.` : '';
-    fleetLocationNote(`Added ${label || url}. ${detail}${discovery} ${result.enable_seed?.sentence || result.enable_seed?.error || ''}`);
+    const addedLabel = result.controller?.label || label || url || 'location';
+    fleetLocationNote(`Added ${addedLabel}. ${detail}${discovery} ${result.enable_seed?.sentence || result.enable_seed?.error || ''}`);
     closeAddLocation();
     await loadFleet();
+    if (typeof loadFleetMacHealth === 'function') loadFleetMacHealth();
   } catch (e) { fleetLocationNote(`Could not add the location — ${e.message}`); }
   finally { button.disabled = false; }
+}
+
+let fleetControllerJoinSecret = null;
+let lastFleetControllerJoin = null;
+
+function fleetJoinStamp(epoch) {
+  if (!epoch) return '—';
+  try { return new Date(epoch * 1000).toLocaleString(); } catch { return '—'; }
+}
+
+function renderFleetControllerJoin(data) {
+  const box = document.getElementById('fleet-controller-join');
+  if (!box) return;
+  if (!data) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  lastFleetControllerJoin = data;
+  const secret = fleetControllerJoinSecret;
+  const statusBadge = data.active
+    ? `<span class="badge ok">Active · ${esc(data.uses || 0)} use${(data.uses || 0) === 1 ? '' : 's'} · expires ${esc(fleetJoinStamp(data.expires_at))}</span>`
+    : (data.expired ? '<span class="badge warn">Expired</span>' : '<span class="badge">None</span>');
+  const defaultUrl = (secret && secret.url) || data.url || data.suggested_url || (typeof location !== 'undefined' ? location.origin : '');
+  const secretBlock = secret
+    ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">
+        <div class="row" style="gap:6px;align-items:center;margin-bottom:6px">
+          <label class="hint" style="margin:0" for="fleet-join-code-value">Join Code</label>
+          <input id="fleet-join-code-value" type="password" readonly autocomplete="off" spellcheck="false" value="${esc(secret.join_code)}" style="max-width:340px;min-width:0;flex:1 1 auto">
+          <button class="sm" type="button" onclick="fleetToggleControllerJoinMask('fleet-join-code-value', this)">Show</button>
+          <button class="sm primary" type="button" onclick="fleetCopyControllerJoinField('fleet-join-code-value', 'Controller Join Code')">Copy Join Code</button>
+          <button class="sm" type="button" onclick="fleetControllerJoinDone()">Done</button>
+        </div>
+        <div class="row" style="gap:6px;align-items:center">
+          <label class="hint" style="margin:0" for="fleet-join-token-value">Token</label>
+          <input id="fleet-join-token-value" type="password" readonly autocomplete="off" spellcheck="false" value="${esc(secret.token)}" style="max-width:260px;min-width:0;flex:1 1 auto">
+          <button class="sm" type="button" onclick="fleetToggleControllerJoinMask('fleet-join-token-value', this)">Show</button>
+          <button class="sm" type="button" onclick="fleetCopyControllerJoinField('fleet-join-token-value', 'Controller join token')">Copy Token</button>
+        </div>
+      </div>`
+    : '';
+  box.hidden = false;
+  box.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:0">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div class="row" style="gap:8px;align-items:center">
+        <b>Hub Controller Join Code</b>
+        ${statusBadge}
+      </div>
+      <div class="row" style="gap:6px;align-items:center">
+        <input id="fleet-join-url" type="text" value="${esc(defaultUrl)}" placeholder="http://100.x.y.z:8787" aria-label="Gateway URL for Hub controllers" style="max-width:220px;min-width:140px">
+        <select id="fleet-join-ttl" class="sm" aria-label="Controller join code expiry">
+          <option value="24" selected>24h</option>
+          <option value="72">72h</option>
+          <option value="168">7d</option>
+        </select>
+        <button class="sm primary" type="button" id="fleet-join-gen-btn" onclick="fleetGenerateControllerJoin(this)">${data.active ? 'Rotate join code' : 'Generate join code'}</button>
+        ${data.active ? '<button class="sm" type="button" id="fleet-join-revoke-btn" onclick="fleetRevokeControllerJoin(this)">Revoke</button>' : ''}
+      </div>
+    </div>
+    <div class="hint" style="margin-top:4px">Reusable 24h code for Hub Studio KH controllers to self-enroll with Gateway (<code>gwc_…</code>). Paste into Hub’s Link to Gateway panel.</div>
+    ${secretBlock}
+  </div>`;
+}
+
+function fleetToggleControllerJoinMask(inputId, btn) {
+  const field = document.getElementById(inputId);
+  if (!field) return;
+  const shown = field.type === 'text';
+  field.type = shown ? 'password' : 'text';
+  if (btn) btn.textContent = shown ? 'Show' : 'Hide';
+}
+
+async function fleetCopyControllerJoinField(inputId, label) {
+  const field = document.getElementById(inputId);
+  if (!field || !field.value) return;
+  try {
+    await navigator.clipboard.writeText(field.value);
+    fleetLocationNote(`${label} copied. Paste it into Hub Studio KH on the controller Mac.`);
+  } catch {
+    field.type = 'text';
+    fleetLocationNote(`Could not copy automatically — ${label} is shown; select and copy it.`);
+  }
+}
+
+function fleetControllerJoinDone() {
+  fleetControllerJoinSecret = null;
+  if (lastFleetControllerJoin) renderFleetControllerJoin(lastFleetControllerJoin);
+}
+
+async function loadFleetControllerJoin() {
+  const box = document.getElementById('fleet-controller-join');
+  if (!box) return;
+  try {
+    const data = await api('/fleet/controller-join');
+    renderFleetControllerJoin(data);
+  } catch {
+    /* ignore when unavailable */
+  }
+}
+
+async function fleetGenerateControllerJoin(btn) {
+  if (btn) btn.disabled = true;
+  const urlEl = document.getElementById('fleet-join-url');
+  const ttlEl = document.getElementById('fleet-join-ttl');
+  const url = urlEl ? urlEl.value.trim() : '';
+  const ttlHours = ttlEl ? Number(ttlEl.value || 24) : 24;
+  try {
+    const res = await api('/fleet/controller-join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl_hours: ttlHours, ...(url ? { url } : {}) }),
+    });
+    fleetControllerJoinSecret = res;
+    fleetLocationNote(`Hub controller join code generated for ${res.url}. Copy it into Hub Studio KH.`);
+    await loadFleetControllerJoin();
+  } catch (e) {
+    fleetLocationNote(`Could not generate controller join code: ${e.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function fleetRevokeControllerJoin(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api('/fleet/controller-join', { method: 'DELETE' });
+    fleetControllerJoinSecret = null;
+    fleetLocationNote('Hub controller join code revoked. Controllers can no longer enroll with it.');
+    await loadFleetControllerJoin();
+  } catch (e) {
+    fleetLocationNote(`Could not revoke controller join code: ${e.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+let lastFleetClaimPool = null;
+
+function renderFleetClaimPool(data) {
+  const box = document.getElementById('fleet-claim-pool');
+  if (!box) return;
+  if (!data) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  lastFleetClaimPool = data;
+  const enabled = data.enabled === true;
+  const starvation = Math.round(Number(data.resident_starvation_seconds ?? 300));
+  const activeLeases = Number(data.active_leases || 0);
+  const badge = enabled
+    ? '<span class="badge ok">On</span>'
+    : '<span class="badge">Off</span>';
+  const leaseBadge = activeLeases > 0
+    ? ` <span class="badge info">${esc(activeLeases)} active lease${activeLeases === 1 ? '' : 's'}</span>`
+    : '';
+  box.hidden = false;
+  box.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:0">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div class="row" style="gap:8px;align-items:center">
+        <b>Direct Pull (Claim Pool)</b>
+        ${badge}${leaseBadge}
+      </div>
+      <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
+        <label class="row" style="gap:6px;align-items:center;margin:0">
+          <input id="fleet-claim-pool-enabled" type="checkbox" ${enabled ? 'checked' : ''} onchange="saveFleetClaimPool(this)">
+          <span>Enable Direct Pull</span>
+        </label>
+        <label class="row" style="gap:6px;align-items:center;margin:0">
+          <span class="hint">Starvation (s)</span>
+          <input id="fleet-claim-pool-starvation" type="number" min="30" max="3600" step="10" value="${esc(starvation)}" aria-label="Cold-model starvation threshold in seconds" style="width:76px">
+        </label>
+        <button class="sm" type="button" id="fleet-claim-pool-save" onclick="saveFleetClaimPool(this)">Save</button>
+      </div>
+    </div>
+    <div class="hint" style="margin-top:4px">Lets enrolled Hub Macs claim queued work directly (prefers loaded models until waiting &ge; starvation threshold).</div>
+  </div>`;
+}
+
+async function loadFleetClaimPool() {
+  const box = document.getElementById('fleet-claim-pool');
+  if (!box) return;
+  try {
+    const data = await api('/fleet/claim-pool');
+    renderFleetClaimPool(data);
+  } catch {
+    /* ignore when unavailable */
+  }
+}
+
+async function saveFleetClaimPool(btn) {
+  const enabledEl = document.getElementById('fleet-claim-pool-enabled');
+  const starvEl = document.getElementById('fleet-claim-pool-starvation');
+  const enabled = enabledEl ? Boolean(enabledEl.checked) : false;
+  const rawStarv = starvEl ? Number(starvEl.value) : 300;
+  const resident_starvation_seconds = Number.isFinite(rawStarv) ? Math.min(3600, Math.max(30, rawStarv)) : 300;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/fleet/claim-pool', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, resident_starvation_seconds }),
+    });
+    renderFleetClaimPool(res);
+    fleetLocationNote(`Direct Pull ${res.enabled ? 'enabled' : 'disabled'} (starvation ${Math.round(res.resident_starvation_seconds ?? resident_starvation_seconds)}s).`);
+  } catch (e) {
+    fleetLocationNote(`Could not update Direct Pull: ${e.message}`);
+    if (lastFleetClaimPool) renderFleetClaimPool(lastFleetClaimPool);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function fleetLocationAction(button, action) {
@@ -10596,6 +10819,7 @@ async function fleetRefresh(button) {
   fleetNote('fleet-machine-action-note', 'Reading every location — this waits for each controller…');
   try {
     await loadFleet(true);
+    if (typeof loadFleetMacHealth === 'function') await loadFleetMacHealth();
     fleetNote('fleet-machine-action-note', `Read ${(lastFleetPayload?.machines || []).length} `
       + `Mac${(lastFleetPayload?.machines || []).length === 1 ? '' : 's'} from every location.`);
   } catch (e) {
@@ -12500,6 +12724,10 @@ function selectFleetTab(tab) {
   if (facets) facets.hidden = tab !== 'machines';
   const show = document.getElementById('fleet-show-wrap');
   if (show) show.hidden = tab === 'machines';
+  if (tab === 'locations') {
+    if (typeof loadFleetControllerJoin === 'function') loadFleetControllerJoin();
+    if (typeof loadFleetClaimPool === 'function') loadFleetClaimPool();
+  }
   if (tab === 'jobs') loadAutoStops();
   if (tab === 'trash') loadTrash();
 }
@@ -13146,6 +13374,79 @@ async function loadFleet(force) {
   renderFleet(d);
 }
 
+let lastFleetMacHealth = null;
+
+function renderFleetMacHealth(data) {
+  const box = document.getElementById('fleet-mac-health');
+  if (!box) return;
+  const rows = (data && Array.isArray(data.machines)) ? data.machines : [];
+  if (!rows.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  lastFleetMacHealth = data;
+  const summary = data.summary || {};
+  const total = summary.total ?? rows.length;
+  const healthy = summary.healthy ?? rows.filter(r => r.status === 'healthy').length;
+  const attention = summary.attention ?? rows.filter(r => r.status === 'attention').length;
+  const offline = summary.offline ?? rows.filter(r => r.status === 'offline').length;
+  const badgeFor = status => {
+    if (status === 'healthy') return '<span class="badge ok">Healthy</span>';
+    if (status === 'offline') return '<span class="badge bad">Offline</span>';
+    return '<span class="badge warn">Attention</span>';
+  };
+  const body = rows.map(row => {
+    const hub = row.hub || {};
+    const wk = row.workers || {};
+    const hubText = hub.present
+      ? `${hub.reachable === false ? 'Offline' : `${esc(hub.studios_ready ?? 0)}/${esc(hub.studios_total ?? 0)} studios`}${hub.location ? ` · ${esc(hub.location)}` : ''}${hub.app_version ? ` · v${esc(hub.app_version)}` : ''}${hub.free_ram_gb != null ? ` · ${esc(fleetGb(hub.free_ram_gb))} free` : ''}`
+      : '<span class="muted">Not linked</span>';
+    const wkParts = [];
+    if (wk.present) {
+      wkParts.push(`${esc(wk.online ?? 0)}/${esc(wk.total ?? 0)} online`);
+      if (wk.busy) wkParts.push(`${esc(wk.busy)} busy`);
+      if (wk.sign_in_needed) wkParts.push(`${esc(wk.sign_in_needed)} sign-in`);
+      if (wk.open_breakers) wkParts.push(`${esc(wk.open_breakers)} breaker`);
+      if (wk.outdated_extension) wkParts.push(`${esc(wk.outdated_extension)} outdated`);
+    }
+    const wkText = wk.present ? wkParts.join(' · ') : '<span class="muted">None</span>';
+    return `<tr>
+      <td class="ft-lead" data-label="Mac"><div class="ft-name">${esc(row.name || row.key || 'Mac')}</div>${row.machine_id ? `<div class="ft-sub">${esc(row.machine_id)}</div>` : ''}</td>
+      <td class="nowrap" data-label="Status">${badgeFor(row.status)}</td>
+      <td data-label="Hub">${hubText}</td>
+      <td data-label="Browser Workers">${wkText}</td>
+    </tr>`;
+  }).join('');
+  box.hidden = false;
+  box.innerHTML = `<details class="card" open style="padding:10px 12px">
+    <summary class="row" style="gap:8px;align-items:center;cursor:pointer">
+      <b>Unified Mac Health</b>
+      <span class="badge">${esc(total)} Mac${total === 1 ? '' : 's'}</span>
+      <span class="badge ok">${esc(healthy)} healthy</span>
+      ${attention ? `<span class="badge warn">${esc(attention)} attention</span>` : ''}
+      ${offline ? `<span class="badge bad">${esc(offline)} offline</span>` : ''}
+    </summary>
+    <div class="tablewrap" style="margin-top:8px">
+      <table class="ftable">
+        <thead><tr><th>Mac</th><th>Status</th><th>Hub</th><th>Browser Workers</th></tr></thead>
+        <tbody>${body}</tbody>
+      </table>
+    </div>
+  </details>`;
+}
+
+async function loadFleetMacHealth() {
+  const box = document.getElementById('fleet-mac-health');
+  if (!box) return;
+  try {
+    const data = await api('/fleet/mac-health');
+    if (data && Array.isArray(data.machines)) renderFleetMacHealth(data);
+  } catch {
+    /* non-fatal companion panel */
+  }
+}
+
 function imageModeLabel(mode) {
   return mode === 'text-to-image' ? 'Text to image'
     : mode === 'reference-to-image' ? 'Reference to image' : 'Mode not recorded';
@@ -13636,7 +13937,7 @@ async function signOut() {
   setInterval(() => {
     loadStatus();
     if (state.view === 'providers') loadQueue();
-    else if (state.view === 'fleet') loadFleet();
+    else if (state.view === 'fleet') { loadFleet(); if (typeof loadFleetMacHealth === 'function') loadFleetMacHealth(); }
     else if (state.view === 'jobs') loadJobs();
   }, 15000);
 

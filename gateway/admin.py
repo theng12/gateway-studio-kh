@@ -17,7 +17,9 @@ import html
 import json
 import math
 import re
+import secrets
 import subprocess
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -28,6 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import (
     APIRouter,
+    Body,
     Depends,
     File,
     Form,
@@ -49,7 +52,7 @@ from . import price_evidence
 from . import pricing
 from .pricing import row_price
 from . import qualification
-from . import admin_session, maintenance, model_share, operator_key, render_optin, startup_control
+from . import admin_session, claim_pool, maintenance, model_share, operator_key, pairing, render_optin, startup_control
 from . import orphans
 from .config import is_loopback, request_is_loopback
 from .hub import hub_status
@@ -79,8 +82,8 @@ def _key_matches(candidate: str) -> bool:
 
 
 def _refuse_worker_key(authorization: str | None) -> None:
-    # A scoped worker/manager/fleet-join credential must never inherit this Mac's ambient admin trust.
-    if any(part.startswith(("ekw_", "ewm_", "gwe_")) for part in (authorization or "").split()):
+    # A scoped worker/manager/fleet-join/controller-join credential must never inherit this Mac's ambient admin trust.
+    if any(part.startswith(("ekw_", "ewm_", "gwe_", "gwc_")) for part in (authorization or "").split()):
         raise AdminError(403, "Worker, manager, and fleet join tokens only authorize their scoped worker routes.",
                          "WORKER_SCOPE_REFUSED")
 
@@ -5536,48 +5539,93 @@ def fleet_disk() -> dict[str, Any]:
     return fleet.disk_summary(fleet.snapshot(allow_stale=True).get("machines") or [])
 
 
+@router.get("/api/fleet/mac-health", dependencies=[Depends(require_admin_or_scope("read"))])
+def fleet_mac_health() -> dict[str, Any]:
+    """Unified Mac Health: Hub machines joined with browser-extension worker machines."""
+    return fleet.mac_health()
+
+
+@router.get("/api/fleet/claim-pool", dependencies=[Depends(require_admin)])
+def get_fleet_claim_pool() -> dict[str, Any]:
+    """Current Direct Pull (claim pool) settings and active lease count."""
+    st = claim_pool.pool().status()
+    return {
+        "ok": True,
+        "enabled": st["enabled"],
+        "lease_seconds": st["lease_seconds"],
+        "resident_starvation_seconds": st["resident_starvation_seconds"],
+        "active_leases": len(st["leases"]),
+    }
+
+
+@router.put("/api/fleet/claim-pool", dependencies=[Depends(require_admin)])
+def set_fleet_claim_pool(payload: dict[str, Any]) -> Any:
+    """Update `fleet-claims.local.json` (`enabled`, `lease_seconds`, `resident_starvation_seconds`)."""
+    try:
+        claim_pool.write_settings(payload)
+    except ValueError as exc:
+        return _error(422, str(exc), "CLAIM_POOL_SETTING_INVALID")
+    st = claim_pool.pool().status()
+    return {
+        "ok": True,
+        "enabled": st["enabled"],
+        "lease_seconds": st["lease_seconds"],
+        "resident_starvation_seconds": st["resident_starvation_seconds"],
+        "active_leases": len(st["leases"]),
+    }
+
+
+@router.get("/api/fleet/controller-join", dependencies=[Depends(require_admin)])
+def fleet_controller_join_status() -> dict[str, Any]:
+    """Metadata for the active Hub Controller Join Code (`gwc_...`), never the secret."""
+    return pairing.controller_join_status()
+
+
+@router.post("/api/fleet/controller-join", dependencies=[Depends(require_admin)])
+def fleet_controller_join_mint(payload: Any = Body(default=None)) -> Any:
+    """Mint a reusable 24h `gwc_...` Hub Controller Join Code."""
+    if payload is None:
+        body: dict[str, Any] = {}
+    elif isinstance(payload, dict):
+        body = payload
+    else:
+        return _error(400, "Request body must be a JSON object.")
+    ttl_hours = body.get("ttl_hours", pairing.DEFAULT_CONTROLLER_JOIN_TTL_HOURS)
+    url_override = body.get("url")
+    if url_override is not None and not isinstance(url_override, str):
+        return _error(400, "'url' must be text.")
+    try:
+        return pairing.mint_controller_join(ttl_hours=ttl_hours, url=url_override)
+    except ValueError as exc:
+        return _error(400, str(exc))
+
+
+@router.delete("/api/fleet/controller-join", dependencies=[Depends(require_admin)])
+def fleet_controller_join_revoke() -> dict[str, Any]:
+    """Revoke any active Hub Controller Join Code immediately."""
+    return {"ok": True, "revoked": pairing.revoke_controller_join()}
+
+
 @router.get("/api/fleet/controllers", dependencies=[Depends(require_admin)])
 def fleet_controllers() -> dict[str, Any]:
     return {"controllers": fleet.controllers()}
 
 
-@router.post("/api/fleet/controllers", dependencies=[Depends(require_admin)])
-def fleet_add_controller(payload: dict[str, Any]) -> Any:
-    # Strings only. `str(7)` is "7", which is a valid-looking hostname, so a number
-    # sent by mistake used to become a real location at `http://7` — complete with a
-    # credential, a place in every probe, and a row to delete by hand.
-    for field in ("label", "url", "token"):
-        value = payload.get(field)
-        if value is not None and not isinstance(value, str):
-            return _error(400, f"'{field}' must be text.")
-    try:
-        row = fleet.add_controller(
-            str(payload.get("label") or ""),
-            str(payload.get("url") or ""),
-            str(payload.get("token") or ""),
-        )
-    except ValueError as exc:
-        return _error(400, str(exc))
-    # Discover the new location's models as part of adding it. Nothing refreshes
-    # models on a timer, so without this an added controller simply shows none, and
-    # "no models" reads as "the location has nothing" rather than "nobody has asked
-    # it yet". Discovery is not availability: these arrive disabled, as everything
-    # from a remote provider must.
+def _discover_and_seed_controller(
+    controller_id: str,
+    *,
+    seed_installed: bool,
+) -> tuple[int | None, str | None, dict[str, Any] | None]:
     discovered: int | None = None
     discovery_error: str | None = None
-    provider_id = fleet.provider_id_for(str(row.get("id") or ""))
+    provider_id = fleet.provider_id_for(controller_id)
     try:
         result = registry.refresh(provider_id)
         discovered, discovery_error = len(result.models), result.error
     except Exception as exc:  # noqa: BLE001 - the location is added either way
         discovery_error = f"{type(exc).__name__}: {exc}"
-    # **A newly added location starts with what it has installed switched on**
-    # (`fleet.seed_enabled_installed`, owner 2026-10-09): nothing is copied from
-    # This Mac, the owner's ruled-out models stay off, and one that was already on
-    # the roster keeps whatever the owner decided about it, because re-adding a
-    # moved controller or re-pasting its token must not rewrite those choices.
     enable_seed: dict[str, Any] | None = None
-    if row.get("created") and discovery_error is None:
+    if seed_installed and discovery_error is None:
         try:
             enable_seed = fleet.seed_enabled_installed(provider_id)
         except Exception as exc:  # noqa: BLE001 - and never silence about it
@@ -5585,6 +5633,45 @@ def fleet_add_controller(payload: dict[str, Any]) -> Any:
                 "provider_id": provider_id,
                 "error": f"{type(exc).__name__}: {exc}",
             }
+    return discovered, discovery_error, enable_seed
+
+
+@router.post("/api/fleet/controllers", dependencies=[Depends(require_admin)])
+def fleet_add_controller(payload: dict[str, Any]) -> Any:
+    # Strings only. `str(7)` is "7", which is a valid-looking hostname, so a number
+    # sent by mistake used to become a real location at `http://7` — complete with a
+    # credential, a place in every probe, and a row to delete by hand.
+    for field in ("label", "url", "token", "bundle"):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            return _error(400, f"'{field}' must be text.")
+    bundle_site_id: str | None = None
+    if payload.get("bundle") is not None and str(payload.get("bundle") or "").strip():
+        try:
+            parsed = fleet.parse_connect_bundle(str(payload.get("bundle") or ""))
+        except ValueError as exc:
+            return _error(400, str(exc))
+        label = str(payload.get("label") or "").strip() or parsed["label"]
+        url = parsed["url"]
+        token = str(payload.get("token") or "").strip() or parsed["token"]
+        bundle_site_id = parsed.get("site_id") or None
+    else:
+        label = str(payload.get("label") or "")
+        url = str(payload.get("url") or "")
+        token = str(payload.get("token") or "")
+    try:
+        row = fleet.add_controller(label, url, token, site_id=bundle_site_id)
+    except ValueError as exc:
+        return _error(400, str(exc))
+    # Discover the new location's models as part of adding it. Nothing refreshes
+    # models on a timer, so without this an added controller simply shows none, and
+    # "no models" reads as "the location has nothing" rather than "nobody has asked
+    # it yet". Discovery is not availability: these arrive disabled, as everything
+    # from a remote provider must.
+    discovered, discovery_error, enable_seed = _discover_and_seed_controller(
+        str(row.get("id") or ""),
+        seed_installed=bool(row.get("created")),
+    )
     # Check the credential as part of adding, not later: both of a controller's
     # credentials reach every route this gateway calls, so an over-privileged one
     # behaves perfectly and is never noticed. Reported now, while the token is
@@ -5600,6 +5687,126 @@ def fleet_add_controller(payload: dict[str, Any]) -> Any:
         "discovery_error": discovery_error,
         "enable_seed": enable_seed,
         "controllers": fleet.controllers(),
+    }
+
+
+@router.post("/api/fleet/controllers/enroll")
+def fleet_enroll_controller(
+    payload: dict[str, Any],
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> Any:
+    """Remote-accessible Hub self-enrollment authenticated by a `gwc_...` Controller Join Code."""
+    if guest_identity(request) is not None:
+        return _error(403, "A guest account may only use the Create page.", "GUEST_NOT_ALLOWED")
+    if not pairing.verify_controller_join(authorization):
+        return _error(401, "The controller join code is missing, invalid, expired, or revoked.",
+                      "CONTROLLER_JOIN_REFUSED")
+    if not isinstance(payload, dict):
+        return _error(400, "Request body must be a JSON object.")
+    for field in ("label", "url", "token", "site_id"):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            return _error(400, f"'{field}' must be text.")
+    label = str(payload.get("label") or "").strip()
+    url = str(payload.get("url") or "").strip()
+    token = str(payload.get("token") or "").strip()
+    site_id = str(payload.get("site_id") or "").strip()
+    if not token:
+        return _error(400, "A Hub fleet token is required.")
+    try:
+        clean_url = fleet._validate_address(url)
+    except ValueError as exc:
+        return _error(400, str(exc))
+
+    if not pairing.record_controller_join_use(authorization):
+        return _error(401, "The controller join code is missing, invalid, expired, or revoked.",
+                      "CONTROLLER_JOIN_REFUSED")
+
+    existing = fleet.find_controller_by_site_id(site_id) if site_id else None
+    try:
+        if existing is not None:
+            row = fleet.replace_address(
+                str(existing["id"]),
+                clean_url,
+                token,
+                site_id=site_id,
+                label=label or None,
+            )
+            if row is None:
+                row = fleet.add_controller(label, clean_url, token, site_id=site_id or None)
+        else:
+            row = fleet.add_controller(label, clean_url, token, site_id=site_id or None)
+    except ValueError as exc:
+        return _error(400, str(exc))
+
+    controller_id = str(row.get("id") or "")
+    discovered, discovery_error, enable_seed = _discover_and_seed_controller(
+        controller_id,
+        seed_installed=True,
+    )
+    claim_pool_settings = claim_pool.auto_enable_on_enroll()
+    return {
+        "ok": True,
+        "controller_id": controller_id,
+        "controller": row,
+        "discovered": discovered,
+        "discovery_error": discovery_error,
+        "enable_seed": enable_seed,
+        "claim_pool": claim_pool_settings,
+    }
+
+
+def _rebind_refresh_background(provider_id: str) -> None:
+    try:
+        registry.refresh(provider_id)
+    except Exception:  # noqa: BLE001 - background refresh must never crash
+        pass
+
+
+@router.post("/api/fleet/controllers/{controller_id}/rebind")
+def fleet_rebind_controller(
+    controller_id: str,
+    payload: dict[str, Any],
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> Any:
+    """Remote-accessible ephemeral port / IP rebind authenticated by the controller's own fleet token."""
+    if guest_identity(request) is not None:
+        return _error(403, "A guest account may only use the Create page.", "GUEST_NOT_ALLOWED")
+    bearer = (authorization or "").strip()
+    presented = bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
+    expected = fleet.fleet_token_for(controller_id)
+    if not presented or not expected or not secrets.compare_digest(presented, expected):
+        return _error(401, "Invalid or missing controller fleet token.", "CONTROLLER_REBIND_REFUSED")
+    if not isinstance(payload, dict):
+        return _error(400, "Request body must be a JSON object.")
+    for field in ("url", "site_id"):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            return _error(400, f"'{field}' must be text.")
+    url = str(payload.get("url") or "").strip()
+    site_id = payload.get("site_id")
+    try:
+        result = fleet.rebind_controller(controller_id, url, site_id=site_id)
+    except ValueError as exc:
+        return _error(400, str(exc))
+    if result is None:
+        return _error(404, "No such controller.")
+    if result.get("changed"):
+        thread = threading.Thread(
+            target=_rebind_refresh_background,
+            args=(fleet.provider_id_for(controller_id),),
+            name=f"fleet-rebind-refresh-{controller_id}",
+            daemon=True,
+        )
+        thread.start()
+    return {
+        "ok": True,
+        "controller_id": controller_id,
+        "url": result["url"],
+        "changed": bool(result.get("changed")),
+        "controller": result,
     }
 
 

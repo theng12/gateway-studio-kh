@@ -2258,6 +2258,107 @@ def _verify_pairing_request(request: Request, authorization: str | None) -> JSON
     return None
 
 
+def _collect_workers_snapshot(*, include_local_tokens: bool = False) -> dict[str, Any]:
+    """Build current worker rows, accounts, fleet audit, and grouped machine summaries."""
+    from . import runtime
+
+    now = time.time()
+    cutoff = now - online_seconds()
+    rows = _rows()
+    _purge_stranded(rows)
+    breakers = _all_breakers(now=now)
+    try:
+        stored_machines = runtime.store.extension_worker_machines_all()
+    except Exception:  # noqa: BLE001
+        stored_machines = {}
+    known: dict[str, dict[str, Any]] = {}
+    for row in sorted(rows.values(), key=lambda r: r.get("created_at") or 0):
+        if row.get("kind") == "manager":
+            continue
+        entry = known.setdefault(row.get("worker_id"), {"worker_id": row.get("worker_id"),
+                                                        "kind": row.get("kind"),
+                                                        "has_live_token": False})
+        entry["has_live_token"] = entry["has_live_token"] or not row.get("revoked_at")
+        entry["created_at"], entry["revoked_at"] = row.get("created_at"), row.get("revoked_at")
+        entry["kind"] = row.get("kind")
+        entry["billing_tier"] = row.get("billing_tier") or "free"
+        entry["extension_version"] = row.get("extension_version")
+        if row.get("machine_id") is not None:
+            entry["machine_id"] = row.get("machine_id")
+        if row.get("machine_name") is not None:
+            entry["machine_name"] = row.get("machine_name")
+        if include_local_tokens and row.get("token"):
+            entry["token"] = row.get("token")
+    for worker_id, seen in list(broker.workers.items()):
+        entry = known.setdefault(worker_id, {"worker_id": worker_id, "kind": seen.get("kind"),
+                                             "has_live_token": False})
+        entry.update(last_seen_at=seen.get("seen_at"), credits=seen.get("credits"))
+        if seen.get("extension_version") is not None:
+            entry["extension_version"] = seen.get("extension_version")
+        if seen.get("machine_id") is not None:
+            entry["machine_id"] = seen.get("machine_id")
+        if seen.get("machine_name") is not None:
+            entry["machine_name"] = seen.get("machine_name")
+    for entry in known.values():
+        wid = str(entry["worker_id"])
+        meta = stored_machines.get(wid) or {}
+        entry.setdefault("last_seen_at", None)
+        entry.setdefault("credits", None)
+        entry.setdefault("extension_version", None)
+        entry.setdefault("billing_tier", "free")
+        if not entry.get("machine_id") and meta.get("machine_id"):
+            entry["machine_id"] = meta.get("machine_id")
+        if not entry.get("machine_name") and meta.get("machine_name"):
+            entry["machine_name"] = meta.get("machine_name")
+        entry.setdefault("machine_id", None)
+        entry.setdefault("machine_name", None)
+        entry["circuit_breaker"] = breakers.get(wid, _default_breaker())
+        entry["online"] = (entry["last_seen_at"] or 0) >= cutoff
+        entry["queue_depth"] = broker.depth(entry.get("kind") or "")
+        entry.setdefault("created_at", None)
+        entry.setdefault("revoked_at", None)
+        entry["current_job"], entry["held_jobs"] = broker.jobs_of(wid)
+        if entry["kind"] in ("audio", "all"):
+            entry["audio_inventory"] = broker.inventory_status(wid)
+            if entry["kind"] == "audio":
+                entry["audio_admission_ready"] = False
+                entry["audio_admission_reason"] = "Discovery does not establish compatible model/voice pairs or required provider limits"
+        if entry["kind"] in _INVENTORY_KINDS | {"all"}:
+            entry["inventory"] = broker.model_inventory_status(wid)
+    view = manager_view(list(known))
+    controls = {entry["worker_id"]: entry for entry in view["workers"]}
+    merged_workers = []
+    for entry in sorted(known.values(), key=lambda e: str(e["worker_id"])):
+        merged = {**entry, **controls.get(entry["worker_id"], {})}
+        if not merged.get("machine_id") and entry.get("machine_id"):
+            merged["machine_id"] = entry["machine_id"]
+        if not merged.get("machine_name") and entry.get("machine_name"):
+            merged["machine_name"] = entry["machine_name"]
+        merged["preflight"] = _worker_preflight(merged)
+        merged_workers.append(merged)
+    latest_version, fleet_audit = _fleet_audit(merged_workers, view["accounts"])
+    machines = _machines_summary(merged_workers, view["accounts"])
+    return {
+        "latest_extension_version": latest_version,
+        "fleet_audit": fleet_audit,
+        "machines": machines,
+        "accounts": view["accounts"],
+        "workers": merged_workers,
+    }
+
+
+def machines_health_snapshot() -> dict[str, Any]:
+    """Return grouped extension worker machines and latest extension version for unified Mac health."""
+    if not enabled():
+        return {"enabled": False, "latest_extension_version": None, "machines": []}
+    snap = _collect_workers_snapshot(include_local_tokens=False)
+    return {
+        "enabled": True,
+        "latest_extension_version": snap["latest_extension_version"],
+        "machines": snap["machines"],
+    }
+
+
 # --- the owner's controls -----------------------------------------------------
 def _admin_routes() -> None:
     from .admin import require_admin, require_local_app
@@ -2270,98 +2371,19 @@ def _admin_routes() -> None:
             return {"enabled": False, "workers": [], "accounts": [], "machines": []}
         from . import pairing, runtime
 
-        now = time.time()
-        cutoff = now - online_seconds()
-        rows = _rows()
-        _purge_stranded(rows)
-        breakers = _all_breakers(now=now)
-        try:
-            stored_machines = runtime.store.extension_worker_machines_all()
-        except Exception:  # noqa: BLE001
-            stored_machines = {}
-        # The token is readable again by the owner's call (2026-12-03), and only to a caller on this
-        # Mac — the loopback console inside the app. A remote admin gets the row without it.
         local = request_is_loopback(request)
-        known: dict[str, dict[str, Any]] = {}
-        for row in sorted(rows.values(), key=lambda r: r.get("created_at") or 0):
-            if row.get("kind") == "manager":
-                continue
-            entry = known.setdefault(row.get("worker_id"), {"worker_id": row.get("worker_id"),
-                                                            "kind": row.get("kind"),
-                                                            "has_live_token": False})
-            entry["has_live_token"] = entry["has_live_token"] or not row.get("revoked_at")
-            # The newest token's dates: when this worker's key was made, and revoked (null = live).
-            entry["created_at"], entry["revoked_at"] = row.get("created_at"), row.get("revoked_at")
-            entry["kind"] = row.get("kind")
-            entry["billing_tier"] = row.get("billing_tier") or "free"
-            entry["extension_version"] = row.get("extension_version")
-            if row.get("machine_id") is not None:
-                entry["machine_id"] = row.get("machine_id")
-            if row.get("machine_name") is not None:
-                entry["machine_name"] = row.get("machine_name")
-            if local and row.get("token"):
-                entry["token"] = row.get("token")   # newest token row wins, same as the dates
-        for worker_id, seen in list(broker.workers.items()):
-            entry = known.setdefault(worker_id, {"worker_id": worker_id, "kind": seen.get("kind"),
-                                                 "has_live_token": False})
-            entry.update(last_seen_at=seen.get("seen_at"), credits=seen.get("credits"))
-            if seen.get("extension_version") is not None:
-                entry["extension_version"] = seen.get("extension_version")
-            if seen.get("machine_id") is not None:
-                entry["machine_id"] = seen.get("machine_id")
-            if seen.get("machine_name") is not None:
-                entry["machine_name"] = seen.get("machine_name")
-        for entry in known.values():
-            wid = str(entry["worker_id"])
-            meta = stored_machines.get(wid) or {}
-            entry.setdefault("last_seen_at", None)
-            entry.setdefault("credits", None)   # not reported yet: unknown, never 0
-            entry.setdefault("extension_version", None)
-            entry.setdefault("billing_tier", "free")
-            if not entry.get("machine_id") and meta.get("machine_id"):
-                entry["machine_id"] = meta.get("machine_id")
-            if not entry.get("machine_name") and meta.get("machine_name"):
-                entry["machine_name"] = meta.get("machine_name")
-            entry.setdefault("machine_id", None)
-            entry.setdefault("machine_name", None)
-            entry["circuit_breaker"] = breakers.get(wid, _default_breaker())
-            entry["online"] = (entry["last_seen_at"] or 0) >= cutoff
-            entry["queue_depth"] = broker.depth(entry.get("kind") or "")
-            entry.setdefault("created_at", None)
-            entry.setdefault("revoked_at", None)
-            entry["current_job"], entry["held_jobs"] = broker.jobs_of(wid)
-            if entry["kind"] in ("audio", "all"):
-                entry["audio_inventory"] = broker.inventory_status(wid)
-                if entry["kind"] == "audio":
-                    entry["audio_admission_ready"] = False
-                    entry["audio_admission_reason"] = "Discovery does not establish compatible model/voice pairs or required provider limits"
-            if entry["kind"] in _INVENTORY_KINDS | {"all"}:
-                # What this worker reported as its live Flow listing; the catalogue is built from it.
-                entry["inventory"] = broker.model_inventory_status(wid)
-        view = manager_view(list(known))
-        controls = {entry["worker_id"]: entry for entry in view["workers"]}
-        merged_workers = []
-        for entry in sorted(known.values(), key=lambda e: str(e["worker_id"])):
-            merged = {**entry, **controls.get(entry["worker_id"], {})}
-            if not merged.get("machine_id") and entry.get("machine_id"):
-                merged["machine_id"] = entry["machine_id"]
-            if not merged.get("machine_name") and entry.get("machine_name"):
-                merged["machine_name"] = entry["machine_name"]
-            merged["preflight"] = _worker_preflight(merged)
-            merged_workers.append(merged)
-        latest_version, fleet_audit = _fleet_audit(merged_workers, view["accounts"])
-        machines = _machines_summary(merged_workers, view["accounts"])
-        check_machine_offline_transitions(machines)
+        snap = _collect_workers_snapshot(include_local_tokens=local)
+        check_machine_offline_transitions(snap["machines"])
         return {"enabled": True, "lease_seconds": lease_seconds(),
                 "online_seconds": online_seconds(), "max_result_bytes": MAX_RESULT_BYTES,
                 "settings": {"auto_enable_spending": runtime.store.extension_auto_enable_spending()},
                 "alerts": runtime.store.extension_fleet_alert_settings(),
                 "fleet_join": pairing.fleet_join_status() if local else None,
-                "latest_extension_version": latest_version,
-                "fleet_audit": fleet_audit,
-                "machines": machines,
-                "accounts": view["accounts"],
-                "workers": merged_workers}
+                "latest_extension_version": snap["latest_extension_version"],
+                "fleet_audit": snap["fleet_audit"],
+                "machines": snap["machines"],
+                "accounts": snap["accounts"],
+                "workers": snap["workers"]}
 
     @router.put("/admin/api/extension-workers/settings", dependencies=[Depends(require_local_app)])
     async def extension_workers_settings_update(request: Request):

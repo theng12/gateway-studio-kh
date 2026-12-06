@@ -689,3 +689,180 @@ test('Upgrade #5 (Fleet Alerts): renders settings, saves via PUT, and tests via 
   assert.deepEqual(calls[3], ['/extension-workers/alerts/test', 'POST', JSON.stringify({ webhook_url: 'https://hooks.example.com/x' })]);
   assert.match(nodes['ew-msg'].textContent, /Test alert sent successfully/);
 });
+
+function fleetEl(extra = {}) {
+  return { ...el(), options: [], classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    querySelector: () => null, hidden: false, removeAttribute() {}, ...extra };
+}
+
+function fleetPage({ answers = [] } = {}) {
+  const fleetStart = source.indexOf("let fleetFilter = 'all';");
+  const fleetEnd = source.indexOf('async function loadJobs()', fleetStart);
+  assert.ok(fleetStart > 0 && fleetEnd > fleetStart, 'admin_ui.html moved: the Fleet block');
+  const fleetBlock = source.slice(fleetStart, fleetEnd);
+  const nodes = new Map([
+    ['fleet-mac-health', fleetEl()],
+    ['fleet-claim-pool', fleetEl()],
+    ['fleet-claim-pool-enabled', fleetEl({ checked: false })],
+    ['fleet-claim-pool-starvation', fleetEl({ value: '300' })],
+    ['fleet-controller-join', fleetEl()],
+    ['fleet-join-url', fleetEl({ value: 'http://100.64.0.9:8787' })],
+    ['fleet-join-ttl', fleetEl({ value: '24' })],
+    ['fleet-location-action-note', fleetEl()],
+    ['fleet-add-location', fleetEl({ showModal() {}, close() {} })],
+    ['fleet-add-bundle', fleetEl()],
+    ['fleet-add-label', fleetEl()],
+    ['fleet-add-url', fleetEl()],
+    ['fleet-add-token', fleetEl()],
+    ['fleet-body', fleetEl()],
+    ['fleet-summary', fleetEl()],
+    ['fleet-locations-wrap', fleetEl()],
+    ['fleet-locations-status', fleetEl()],
+  ]);
+  const calls = [];
+  const context = {
+    esc,
+    ago: () => 'just now',
+    IN_APP: true,
+    state: { view: 'fleet', providers: [] },
+    location: { origin: 'http://127.0.0.1:8787' },
+    FLEET_STATES: {
+      working: ['info', 'Working'], just_finished: ['ok', 'Just finished'],
+      needs_attention: ['warn', 'Needs attention'], offline: ['bad', 'Offline'], ready: ['ok', 'Ready'],
+    },
+    document: {
+      getElementById: id => {
+        if (!nodes.has(id)) nodes.set(id, fleetEl());
+        return nodes.get(id);
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      activeElement: null,
+    },
+    window: {},
+    Date, Number, Math, JSON, Object, Set, Map, String, Array, Promise, isFinite, setTimeout, clearTimeout,
+    api: async (p, opts = {}) => {
+      calls.push([p, opts.method || 'GET', opts.body]);
+      const next = answers.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(`globalThis.uiConfirm = async () => true;
+globalThis.uiAlert = async () => {};
+globalThis.uiPrompt = async (t, v) => v;`, context);
+  vm.runInContext(fleetBlock, context);
+  return { context, nodes, calls };
+}
+
+test('Hub Upgrade #1: addFleetLocation supports one-paste Connect Bundle', async () => {
+  const bundle = 'eyJsYWJlbCI6Ik9mZmljZSIsInVybCI6Imh0dHA6Ly8xMDAuNjQuMC41OjQ3ODczIiwidG9rZW4iOiJ0b2sifQ';
+  const { context, nodes, calls } = fleetPage({
+    answers: [
+      { controller: { id: 'c1', label: 'Office' }, discovered: 3, credential: { detail: 'OK' } },
+      { locations: [], machines: [], summary: {} },
+    ],
+  });
+  nodes.get('fleet-add-bundle').value = bundle;
+  await context.addFleetLocation(el());
+  assert.deepEqual(calls[0], ['/fleet/controllers', 'POST', JSON.stringify({ bundle })]);
+  assert.equal(nodes.get('fleet-add-bundle').value, '');
+  assert.match(nodes.get('fleet-location-action-note').textContent, /Added Office\./);
+});
+
+test('Hub Upgrade #1 (Controller Join Code): loads, generates masked gwc_ join code, and revokes', async () => {
+  const { context, nodes, calls } = fleetPage({
+    answers: [
+      { active: false, suggested_url: 'http://100.64.0.9:8787', uses: 0 },
+      { ok: true, token: 'gwc_ctrl123', join_code: 'eyJ1cmwiOiJodHRwOi8vMTAwLjY0LjAuOTo4Nzg3IiwidG9rZW4iOiJnd2NfY3RybDEyMyJ9', url: 'http://100.64.0.9:8787', expires_at: Date.now() / 1000 + 3600 },
+      { active: true, url: 'http://100.64.0.9:8787', uses: 0, expires_at: Date.now() / 1000 + 3600 },
+      { ok: true, revoked: true },
+      { active: false, suggested_url: 'http://100.64.0.9:8787', uses: 0 },
+    ],
+  });
+  await context.loadFleetControllerJoin();
+  const box = nodes.get('fleet-controller-join');
+  assert.equal(box.hidden, false);
+  assert.match(box.innerHTML, /Hub Controller Join Code/);
+  assert.match(box.innerHTML, /Generate join code/);
+
+  nodes.get('fleet-join-url').value = 'http://100.64.0.9:8787';
+  nodes.get('fleet-join-ttl').value = '24';
+  await context.fleetGenerateControllerJoin(el());
+  assert.deepEqual(calls[1], ['/fleet/controller-join', 'POST', JSON.stringify({ ttl_hours: 24, url: 'http://100.64.0.9:8787' })]);
+  assert.match(box.innerHTML, /id="fleet-join-code-value" type="password"/);
+  assert.match(box.innerHTML, /gwc_ctrl123/);
+  assert.match(box.innerHTML, /Revoke/);
+
+  await context.fleetRevokeControllerJoin(el());
+  assert.deepEqual(calls[3], ['/fleet/controller-join', 'DELETE', undefined]);
+  assert.doesNotMatch(box.innerHTML, /gwc_ctrl123/);
+});
+
+test('Hub Upgrade #5 (Unified Mac Health): renders joined Hub + Chrome worker health rows and escapes names', async () => {
+  const { context, nodes, calls } = fleetPage({
+    answers: [{
+      ok: true,
+      summary: { total: 2, healthy: 1, attention: 1, offline: 0 },
+      machines: [
+        {
+          key: 'mac-1',
+          name: 'Studio <1>',
+          machine_id: 'mac-1',
+          status: 'healthy',
+          hub: { present: true, location: 'Office', reachable: true, studios_ready: 2, studios_total: 2, app_version: '0.6.250', free_ram_gb: 32.5 },
+          workers: { present: true, total: 2, online: 2, busy: 1, sign_in_needed: 0, open_breakers: 0, outdated_extension: 0 },
+        },
+        {
+          key: 'mac-2',
+          name: 'Mini 2',
+          machine_id: 'mac-2',
+          status: 'attention',
+          hub: { present: false, location: null, reachable: null, studios_ready: 0, studios_total: 0, app_version: null, free_ram_gb: null },
+          workers: { present: true, total: 1, online: 1, busy: 0, sign_in_needed: 1, open_breakers: 0, outdated_extension: 1 },
+        },
+      ],
+    }],
+  });
+  await context.loadFleetMacHealth();
+  assert.deepEqual(calls[0], ['/fleet/mac-health', 'GET', undefined]);
+  const box = nodes.get('fleet-mac-health');
+  assert.equal(box.hidden, false);
+  assert.match(box.innerHTML, /Unified Mac Health/);
+  assert.match(box.innerHTML, /2 Macs/);
+  assert.match(box.innerHTML, /1 healthy/);
+  assert.match(box.innerHTML, /1 attention/);
+  assert.match(box.innerHTML, /Studio &lt;1&gt;/);
+  assert.doesNotMatch(box.innerHTML, /Studio <1>/);
+  assert.match(box.innerHTML, /2\/2 studios/);
+  assert.match(box.innerHTML, /2\/2 online · 1 busy/);
+  assert.match(box.innerHTML, /1 sign-in · 1 outdated/);
+});
+
+test('Wave 4 (Direct Pull / Claim Pool): loads, renders toggle + starvation, and saves via PUT', async () => {
+  const { context, nodes, calls } = fleetPage({
+    answers: [
+      { ok: true, enabled: false, lease_seconds: 120, resident_starvation_seconds: 300, active_leases: 2 },
+      { ok: true, enabled: true, lease_seconds: 120, resident_starvation_seconds: 180, active_leases: 2 },
+    ],
+  });
+  await context.loadFleetClaimPool();
+  assert.deepEqual(calls[0], ['/fleet/claim-pool', 'GET', undefined]);
+  const box = nodes.get('fleet-claim-pool');
+  assert.equal(box.hidden, false);
+  assert.match(box.innerHTML, /Direct Pull \(Claim Pool\)/);
+  assert.match(box.innerHTML, /2 active leases/);
+  assert.match(box.innerHTML, /id="fleet-claim-pool-enabled"/);
+  assert.match(box.innerHTML, /id="fleet-claim-pool-starvation"[^>]*value="300"/);
+
+  nodes.get('fleet-claim-pool-enabled').checked = true;
+  nodes.get('fleet-claim-pool-starvation').value = '180';
+  await context.saveFleetClaimPool(el());
+  assert.deepEqual(
+    calls[1],
+    ['/fleet/claim-pool', 'PUT', JSON.stringify({ enabled: true, resident_starvation_seconds: 180 })],
+  );
+  assert.match(box.innerHTML, /badge ok">On<\/span>/);
+  assert.match(nodes.get('fleet-location-action-note').textContent, /Direct Pull enabled \(starvation 180s\)\./);
+});

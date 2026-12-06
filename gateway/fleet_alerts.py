@@ -1,9 +1,15 @@
-"""Push webhook alerts for browser-extension worker fleet transitions.
+"""Push webhook alerts for browser-extension worker and Studio Hub fleet transitions.
 
 Supports Discord webhooks (`discord.com/api/webhooks/...`), Telegram Bot `sendMessage` URLs
 (`api.telegram.org/bot.../sendMessage?chat_id=...`), and generic JSON webhooks. All transition
 deliveries are deduplicated per `(event_type, subject)` within `cooldown_sec` and dispatched on a
 background daemon thread so HTTP request handlers never block.
+
+Hub transition events:
+- `hub_controller_offline`
+- `hub_controller_recovered`
+- `hub_node_offline`
+- `hub_studio_stuck`
 """
 from __future__ import annotations
 

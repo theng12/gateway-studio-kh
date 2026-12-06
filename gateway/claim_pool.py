@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import hmac
 import json
-import os
 import logging
+import math
 import os
 import re
 import secrets
@@ -38,7 +38,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, Header, Query, Request, UploadFile
+from fastapi import APIRouter, Body, File, Form, Header, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from .config import DATA_DIR
@@ -55,8 +55,11 @@ SETTINGS_PATH = Path(
 )
 DEFAULT_LEASE_SECONDS = 120.0
 _LEASE_MIN, _LEASE_MAX = 15.0, 3600.0
+DEFAULT_RESIDENT_STARVATION_SECONDS = 300.0
+_STARVATION_MIN, _STARVATION_MAX = 30.0, 3600.0
 
 _settings_cache: dict[str, Any] = {"stamp": None, "value": {}}
+_SETTINGS_LOCK = threading.Lock()
 
 
 def _settings() -> dict[str, Any]:
@@ -84,12 +87,115 @@ def enabled() -> bool:
     return _settings().get("enabled") is True
 
 
+def direct_worker_claims_enabled() -> bool:
+    """True when the pool is enabled and direct worker claiming is not explicitly disabled."""
+    settings = _settings()
+    return settings.get("enabled") is True and settings.get("direct_worker_claims") is not False
+
+
 def lease_seconds() -> float:
+    raw = _settings().get("lease_seconds")
+    if isinstance(raw, bool):
+        return DEFAULT_LEASE_SECONDS
     try:
-        value = float(_settings().get("lease_seconds"))
+        value = float(raw)
     except (TypeError, ValueError):
         return DEFAULT_LEASE_SECONDS
+    if not math.isfinite(value):
+        return DEFAULT_LEASE_SECONDS
     return min(max(value, _LEASE_MIN), _LEASE_MAX)
+
+
+def resident_starvation_seconds() -> float:
+    """How long a cold-model job may wait before overriding resident-model preference."""
+    raw = _settings().get("resident_starvation_seconds")
+    if isinstance(raw, bool):
+        return DEFAULT_RESIDENT_STARVATION_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_RESIDENT_STARVATION_SECONDS
+    if not math.isfinite(value):
+        return DEFAULT_RESIDENT_STARVATION_SECONDS
+    return min(max(value, _STARVATION_MIN), _STARVATION_MAX)
+
+
+def public_settings() -> dict[str, Any]:
+    """Effective claim-pool settings safe for admin reads and enroll responses."""
+    return {
+        "enabled": enabled(),
+        "lease_seconds": lease_seconds(),
+        "resident_starvation_seconds": resident_starvation_seconds(),
+    }
+
+
+def _write_settings_locked(data: dict[str, Any]) -> None:
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, SETTINGS_PATH)
+    _settings_cache["stamp"] = None
+    _settings_cache["value"] = {}
+
+
+def write_settings(patch_data: dict[str, Any]) -> dict[str, Any]:
+    """Validate and persist updates to `fleet-claims.local.json`."""
+    if not isinstance(patch_data, dict):
+        raise ValueError("Request body must be a JSON object.")
+    with _SETTINGS_LOCK:
+        current = _settings()
+        updated = dict(current)
+        if "enabled" in patch_data:
+            if not isinstance(patch_data["enabled"], bool):
+                raise ValueError("'enabled' must be an explicit boolean.")
+            updated["enabled"] = patch_data["enabled"]
+        if "lease_seconds" in patch_data:
+            raw_lease = patch_data["lease_seconds"]
+            if isinstance(raw_lease, bool):
+                raise ValueError("'lease_seconds' must be a number.")
+            try:
+                lease_val = float(raw_lease)
+            except (TypeError, ValueError):
+                raise ValueError("'lease_seconds' must be a number.") from None
+            if not math.isfinite(lease_val):
+                raise ValueError("'lease_seconds' must be a finite number.")
+            updated["lease_seconds"] = min(max(lease_val, _LEASE_MIN), _LEASE_MAX)
+        if "resident_starvation_seconds" in patch_data:
+            raw_starv = patch_data["resident_starvation_seconds"]
+            if isinstance(raw_starv, bool):
+                raise ValueError("'resident_starvation_seconds' must be a number.")
+            try:
+                starv_val = float(raw_starv)
+            except (TypeError, ValueError):
+                raise ValueError("'resident_starvation_seconds' must be a number.") from None
+            if not math.isfinite(starv_val):
+                raise ValueError("'resident_starvation_seconds' must be a finite number.")
+            updated["resident_starvation_seconds"] = min(max(starv_val, _STARVATION_MIN), _STARVATION_MAX)
+        _write_settings_locked(updated)
+    return public_settings()
+
+
+def auto_enable_on_enroll() -> dict[str, Any]:
+    """Enable claim-pool on remote Hub enrollment unless explicitly set to `false`."""
+    with _SETTINGS_LOCK:
+        if not SETTINGS_PATH.exists():
+            _write_settings_locked({"enabled": True})
+        else:
+            try:
+                parsed = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                parsed = None
+            if not isinstance(parsed, dict):
+                _write_settings_locked({"enabled": True})
+            elif parsed.get("enabled") is False:
+                pass
+            elif parsed.get("enabled") is not True:
+                updated = dict(parsed)
+                updated["enabled"] = True
+                _write_settings_locked(updated)
+    return public_settings()
 
 
 #: How long a job may wait in the pool for a claimant. **Its own number, not the placement
@@ -209,7 +315,8 @@ class Pool:
         span = lease_seconds_for or lease_seconds()
         kind = str(claimant.get("kind") or "controller")
         controller_id = str(claimant["controller_id"])
-        node_id = claimant.get("node_id") if kind == "node" else None
+        node_id = claimant.get("node_id") if kind in ("node", "worker") else None
+        owner = str(claimant.get("owner") or (f"{controller_id}/{node_id}" if node_id else controller_id))
         with self._lock:
             self._sweep_locked(now)
             if kind == "node" and self._live_locked(controller_id, now):
@@ -218,18 +325,23 @@ class Pool:
                     "this controller is live and claims on behalf of its fleet;"
                     " a node claims only after the controller's lease has lapsed",
                 )
-            self._hear_locked(controller_id, now)
+            if kind != "worker":
+                self._hear_locked(controller_id, now)
             residents = set(resident_models or ())
-            ranked = sorted(
-                jobs,
-                key=lambda job: (str(job.get("model_id") or "") not in residents,
-                                 float(job.get("created_at") or 0.0), str(job.get("id") or "")),
-            )
+            starvation_sec = resident_starvation_seconds()
+
+            def _rank_key(job: dict[str, Any]) -> tuple[bool, float, str]:
+                created_at = float(job.get("created_at") or 0.0)
+                starving = (now - float(job.get("created_at") or now)) >= starvation_sec
+                cold = str(job.get("model_id") or "") not in residents
+                return (not starving and cold, created_at, str(job.get("id") or ""))
+
+            ranked = sorted(jobs, key=_rank_key)
             for job in ranked:
                 job_id = str(job.get("id") or "")
                 if not job_id:
                     continue
-                lease = self._grant_locked(job_id, kind, controller_id, node_id, span, now)
+                lease = self._grant_locked(job_id, kind, controller_id, node_id, span, now, owner=owner)
                 if lease is None:
                     continue  # another lease is live on this job: the partial index said so
                 take = getattr(self.store, "mark_running", None)
@@ -331,6 +443,7 @@ class Pool:
         return {
             "enabled": enabled(),
             "lease_seconds": lease_seconds(),
+            "resident_starvation_seconds": resident_starvation_seconds(),
             "nodes": node_tokens(),
             "leases": [
                 {
@@ -373,9 +486,9 @@ class Pool:
             )
 
     def _grant_locked(self, job_id: str, kind: str, controller_id: str, node_id: str | None,
-                      span: float, now: float) -> dict[str, Any] | None:
+                      span: float, now: float, *, owner: str | None = None) -> dict[str, Any] | None:
         claim_id = "c_" + secrets.token_urlsafe(9)
-        owner = controller_id if kind == "controller" else f"{controller_id}/{node_id}"
+        resolved_owner = owner or (controller_id if kind == "controller" else f"{controller_id}/{node_id}")
         fencing_row = self._conn.execute(
             "SELECT COALESCE(MAX(fencing), 0) + 1 AS next FROM leases").fetchone()
         fencing = int(fencing_row["next"])
@@ -385,12 +498,12 @@ class Pool:
                     "INSERT INTO leases (claim_id, job_id, owner, owner_kind, controller_id,"
                     " node_id, fencing, lease_seconds, granted_at, expires_at, state)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')",
-                    (claim_id, job_id, owner, kind, controller_id, node_id, fencing, span,
+                    (claim_id, job_id, resolved_owner, kind, controller_id, node_id, fencing, span,
                      now, now + span),
                 )
         except sqlite3.IntegrityError:
             return None
-        return {"claim_id": claim_id, "fencing": fencing, "owner": owner,
+        return {"claim_id": claim_id, "fencing": fencing, "owner": resolved_owner,
                 "owner_kind": kind, "expires_at": now + span, "lease_seconds": span}
 
     def _withdraw_locked(self, claim_id: str) -> None:
@@ -799,18 +912,32 @@ def settle_waiting(store: Any, *, now: float | None = None,
 
 
 @router.post("/v1/fleet/claim")
-def claim(payload: dict[str, Any], authorization: str | None = Header(default=None)) -> Any:
+def claim(payload: dict[str, Any] = Body(default_factory=dict),
+          authorization: str | None = Header(default=None)) -> Any:
     if not enabled():
         return _off()
     try:
         claimant = _claimant(authorization)
         stated = payload.get("claimant") if isinstance(payload.get("claimant"), dict) else {}
-        if str(stated.get("kind") or "") not in ("", claimant["kind"]):
-            raise PoolRefused(403, "CLAIMANT_MISMATCH",
-                              "the credential and the stated claimant kind disagree")
-        if claimant["kind"] == "node" and str(stated.get("node_id") or "") not in (
-                "", claimant["node_id"]):
-            raise PoolRefused(403, "CLAIMANT_MISMATCH", "this token is for another node")
+        stated_kind = str(stated.get("kind") or "")
+        if claimant["kind"] == "node":
+            if stated_kind == "worker" and direct_worker_claims_enabled():
+                if str(stated.get("node_id") or "") not in ("", claimant["node_id"]):
+                    raise PoolRefused(403, "CLAIMANT_MISMATCH", "this token is for another node")
+                claimant = {**claimant, "kind": "worker"}
+            else:
+                if stated_kind not in ("", "node"):
+                    raise PoolRefused(403, "CLAIMANT_MISMATCH",
+                                      "the credential and the stated claimant kind disagree")
+                if str(stated.get("node_id") or "") not in ("", claimant["node_id"]):
+                    raise PoolRefused(403, "CLAIMANT_MISMATCH", "this token is for another node")
+        else:
+            if stated_kind == "worker":
+                stated_node_id = str(stated.get("node_id") or "").strip() or None
+                claimant = {**claimant, "kind": "worker", "node_id": stated_node_id}
+            elif stated_kind not in ("", "controller"):
+                raise PoolRefused(403, "CLAIMANT_MISMATCH",
+                                  "the credential and the stated claimant kind disagree")
         now = time.time()
         span = payload.get("lease_seconds")
         try:

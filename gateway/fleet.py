@@ -26,12 +26,14 @@ to tell them apart.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
 import math
 import os
 import re
+import socket
 import stat
 import threading
 import time
@@ -754,7 +756,51 @@ def _stable_identity(probed: dict) -> str:
     return controller_id or site_id
 
 
-def add_controller(label: str, url: str, token: str) -> dict:
+def parse_connect_bundle(bundle: str) -> dict[str, str]:
+    """Decode a one-paste Hub connect bundle (raw JSON or base64url JSON) into controller fields."""
+    if not isinstance(bundle, str):
+        raise ValueError("Connect bundle must be text.")
+    raw = bundle.strip()
+    if not raw:
+        raise ValueError("Connect bundle is empty.")
+    decoded_text = raw
+    if not raw.startswith("{"):
+        padded = raw + ("=" * (-len(raw) % 4))
+        try:
+            decoded_text = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("Connect bundle is not valid JSON or base64url.") from exc
+    try:
+        payload = json.loads(decoded_text)
+    except ValueError as exc:
+        raise ValueError("Connect bundle is not valid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Connect bundle must decode to a JSON object.")
+    for field in ("label", "url", "token", "site_id"):
+        val = payload.get(field)
+        if val is not None and not isinstance(val, str):
+            raise ValueError(f"Connect bundle '{field}' must be text.")
+    url = str(payload.get("url") or "").strip()
+    if not url:
+        raise ValueError("Connect bundle must include 'url'.")
+    return {
+        "label": str(payload.get("label") or "").strip(),
+        "url": url,
+        "token": str(payload.get("token") or "").strip(),
+        "site_id": str(payload.get("site_id") or "").strip(),
+    }
+
+
+def find_controller_by_site_id(site_id: str) -> dict | None:
+    """Return the first configured controller row matching a real (non-default) `site_id`."""
+    clean = str(site_id or "").strip()
+    if not clean or clean == _DEFAULT_SITE_ID:
+        return None
+    with _ROSTER_LOCK:
+        return next((dict(r) for r in _read() if str(r.get("site_id") or "").strip() == clean), None)
+
+
+def add_controller(label: str, url: str, token: str, *, site_id: str | None = None) -> dict:
     """Remember a location controller. Re-adding the same *controller* updates it.
 
     **A location is identified by the controller, not by where it answers.** This
@@ -776,6 +822,10 @@ def add_controller(label: str, url: str, token: str) -> dict:
         except Exception:  # noqa: BLE001 - the address is still a usable answer
             probed = {}
         stable_id = _stable_identity(probed)
+    if not stable_id and site_id is not None:
+        clean_site = str(site_id).strip()
+        if clean_site and clean_site != _DEFAULT_SITE_ID:
+            stable_id = clean_site
     with _ROSTER_LOCK:
         return _add_controller_locked(url, label, clean_token, stable_id)
 
@@ -974,6 +1024,7 @@ def remove_controller(controller_id: str, *, store: Any = None) -> bool:
     # Nor its models, nor which of them the owner had switched on.
     _forget_models(controller_id)
     _purge_controller_state(controller_id, store=store)
+    _purge_hub_tracking(controller_id)
     _scrub_cached_snapshot(controller_id)
     invalidate()
     return True
@@ -982,6 +1033,7 @@ def remove_controller(controller_id: str, *, store: Any = None) -> bool:
 def remove_node(controller_id: str, machine_id: str, *, store: Any = None) -> dict[str, Any]:
     """Purge every Gateway record for one node (`fleet_history`, overrides, opt-ins, jobs, cache)."""
     purged = _purge_node_state(controller_id, machine_id, store=store)
+    _purge_hub_tracking(controller_id, machine_id)
     _scrub_cached_snapshot(controller_id, machine_id)
     invalidate()
     return purged
@@ -1032,11 +1084,12 @@ def _purge_node_state(controller_id: str, machine_id: str, *, store: Any = None)
     }
 
 
-def replace_address(controller_id: str, url: str, token: str) -> dict | None:
+def replace_address(controller_id: str, url: str, token: str,
+                    *, site_id: str | None = None, label: str | None = None) -> dict | None:
     """Point an existing location at a new address, **keeping its identity and its decisions**.
 
     A3 step 4. When a controller is replaced by promoting one of its own nodes, the new head has a
-    different address *and* a different controller id — so adding it creates a **second** location
+    different address *and* a different controller id — so adding it makes a **second** location
     and orphans the first one's credential and every per-model enable decision with it. A
     rehearsal measured exactly that: after the handover the replacement row's `model_id` was null
     and `locations_enabled` was null, because it was a new row that had inherited nothing.
@@ -1048,6 +1101,8 @@ def replace_address(controller_id: str, url: str, token: str) -> dict | None:
     """
     url = _validate_address(url)
     clean_token = (token or "").strip()
+    clean_site = str(site_id).strip() if site_id is not None else None
+    clean_label = str(label).strip() if label is not None else ""
     with _ROSTER_LOCK:
         rows = _read()
         row = next((r for r in rows if str(r.get("id")) == str(controller_id)), None)
@@ -1055,11 +1110,13 @@ def replace_address(controller_id: str, url: str, token: str) -> dict | None:
             return None
         previous_url = str(row.get("url") or "")
         row["url"] = url
-        # **The site id is cleared, not guessed.** It named the *old* controller's identity, and
-        # the Mac now answering is a different one; keeping it would make two Macs share an
-        # identity — the defect `_stable_identity` exists to prevent. The next probe fills in the
-        # new one.
-        row.pop("site_id", None)
+        if clean_label:
+            row["label"] = clean_label
+        # **The site id is cleared on manual failover, unless the same controller re-enrolled.**
+        if clean_site is None:
+            row.pop("site_id", None)
+        elif clean_site and clean_site != _DEFAULT_SITE_ID:
+            row["site_id"] = clean_site
         row["repointed_at"] = time.time()
         row["repointed_from"] = previous_url or None
         _write(rows)
@@ -1067,6 +1124,35 @@ def replace_address(controller_id: str, url: str, token: str) -> dict | None:
         _set_token(str(controller_id), clean_token)
     invalidate()
     return _masked(row)
+
+
+def rebind_controller(controller_id: str, url: str, *, site_id: str | None = None) -> dict | None:
+    """Update an existing controller's URL after ephemeral port / IP change without altering identity or decisions."""
+    clean_url = _validate_address(url)
+    clean_site = str(site_id or "").strip()
+    with _ROSTER_LOCK:
+        rows = _read()
+        row = next((r for r in rows if str(r.get("id")) == str(controller_id)), None)
+        if row is None:
+            return None
+        previous_url = str(row.get("url") or "")
+        changed = previous_url != clean_url
+        updated = changed
+        if changed:
+            row["url"] = clean_url
+            row["rebound_at"] = time.time()
+            row["rebound_from"] = previous_url or None
+        if clean_site and clean_site != _DEFAULT_SITE_ID and not row.get("site_id"):
+            row["site_id"] = clean_site
+            updated = True
+        if updated:
+            _write(rows)
+    if changed:
+        invalidate()
+    out = _masked(row)
+    out["changed"] = changed
+    out["previous_url"] = previous_url
+    return out
 
 
 def rename_controller(controller_id: str, label: str) -> dict | None:
@@ -1379,6 +1465,7 @@ def _probe(base: str, token: str, *, timeout: float = _TIMEOUT) -> dict:
         "jobs_total": None,
         "site_id": None,
         "controller_id": None,
+        "catalog_revision": None,
         "ready": None,
         # The site's own admission numbers, which are what routing needs. Kept
         # because it is already fetched: dropping data this module has paid for is
@@ -1531,6 +1618,7 @@ def _probe(base: str, token: str, *, timeout: float = _TIMEOUT) -> dict:
     dispatch = _dispatch_index(packages_payload)
     local_models = _local_models(models_payload, dispatch, _package_ids(packages_payload))
 
+    catalog_revision = str(overview.get("catalog_revision") or "").strip() or None
     location.update({
         "reachable": True,
         # Prefer the Hub's own identity; fall back to the older sources only when
@@ -1545,6 +1633,7 @@ def _probe(base: str, token: str, *, timeout: float = _TIMEOUT) -> dict:
         ),
         "site_id": capabilities.get("site_id") or controller.get("site_id"),
         "controller_id": controller.get("controller_id"),
+        "catalog_revision": catalog_revision,
         "ready": controller.get("ready"),
         "drained": controller.get("drained"),
         "machines": real_machines,
@@ -1931,7 +2020,7 @@ def _unread_location(location_id: str, label: str, url: str, *, local: bool = Fa
         "nodes": [], "node_summary": None, "running_jobs": [], "jobs_read": None,
         "activity": {"pulse": {}, "machines": [], "observed_at": None},
         "by_machine": {}, "matrix": [], "jobs_total": None, "latency_ms": None,
-        "site_id": None, "controller_id": None, "ready": None,
+        "site_id": None, "controller_id": None, "catalog_revision": None, "ready": None,
         "capacity": {}, "local_models": [], "workers": [], "hub_workers": [],
         "model_health": [],
         "release": None,
@@ -2104,6 +2193,7 @@ def locations() -> list[dict]:
     configured = _read()
     if not configured:
         _attach_admission(rows)
+        check_catalog_revisions(rows)
         return rows
 
     # Controllers are probed **concurrently**. Sequentially, the owner's "at
@@ -2165,6 +2255,7 @@ def locations() -> list[dict]:
         _qualify_location_labels(result)
         rows.append(result)
     _attach_admission(rows)
+    check_catalog_revisions(rows)
     return rows
 
 
@@ -4608,6 +4699,7 @@ def _refresh() -> dict:
     # the flat machine rows too, so the reason it stores is the one `_node_reach_reason` worked out
     # rather than a second reading of the same sentence. It writes to disk only on a real change.
     fleet_history.observe(rows, machines)
+    observe_hub_alerts(rows, machines)
     stamp_controller_versions(rows, machines)
     from . import startup_control  # late: it imports this module
 
@@ -7568,3 +7660,439 @@ def start_refresher(interval: float = 15.0) -> None:
 
     _refresher = threading.Thread(target=loop, name="fleet-refresh", daemon=True)
     _refresher.start()
+
+
+# ---------------------------------------------------------------------------
+# Upgrade #3: Hub transition alerts via fleet_alerts
+# ---------------------------------------------------------------------------
+_hub_alert_lock = threading.Lock()
+_hub_controller_states: dict[str, bool] = {}
+_hub_node_states: dict[str, bool] = {}
+_hub_studio_stuck_states: dict[str, bool] = {}
+
+
+# ---------------------------------------------------------------------------
+# Upgrade #4: Catalog revision tracking for automatic model sync
+# ---------------------------------------------------------------------------
+_catalog_sync_lock = threading.Lock()
+_last_catalog_revisions: dict[str, str] = {}
+_catalog_sync_inflight: set[str] = set()
+
+
+def _purge_hub_tracking(controller_id: str, machine_id: str | None = None) -> None:
+    prefix = f"{controller_id}:"
+    with _hub_alert_lock:
+        if machine_id is None:
+            _hub_controller_states.pop(controller_id, None)
+            for store_map in (_hub_node_states, _hub_studio_stuck_states):
+                for key in [k for k in store_map if k.startswith(prefix)]:
+                    store_map.pop(key, None)
+        else:
+            node_key = f"{controller_id}:{machine_id}"
+            _hub_node_states.pop(node_key, None)
+            _hub_studio_stuck_states.pop(node_key, None)
+    if machine_id is None:
+        with _catalog_sync_lock:
+            _last_catalog_revisions.pop(controller_id, None)
+
+
+def reset_hub_alerts_for_tests() -> None:
+    """Clear in-memory Hub alert transition states between unit tests."""
+    with _hub_alert_lock:
+        _hub_controller_states.clear()
+        _hub_node_states.clear()
+        _hub_studio_stuck_states.clear()
+
+
+def reset_catalog_revisions_for_tests() -> None:
+    """Clear in-memory catalog revision tracking between unit tests."""
+    with _catalog_sync_lock:
+        _last_catalog_revisions.clear()
+        _catalog_sync_inflight.clear()
+
+
+def observe_hub_alerts(rows: list[dict], machines: list[dict] | None = None) -> list[tuple[str, str]]:
+    """Detect Hub controller, node, and studio state transitions and emit cooldown-deduplicated alerts."""
+    from . import fleet_alerts
+
+    if machines is None:
+        machines = machines_flat(rows or [])
+
+    emitted: list[tuple[str, str]] = []
+    pending_alerts: list[tuple[str, str, str, str, dict[str, Any]]] = []
+
+    workers_by_mac: dict[tuple[str, str], list[dict]] = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        cid = str(row.get("id") or "").strip()
+        if not cid:
+            continue
+        for w in row.get("workers") or []:
+            if isinstance(w, dict):
+                workers_by_mac.setdefault((cid, str(w.get("machine") or "")), []).append(w)
+
+        reachable = row.get("reachable")
+        if not isinstance(reachable, bool):
+            continue
+        label = str(row.get("label") or row.get("url") or cid)
+        with _hub_alert_lock:
+            prev = _hub_controller_states.get(cid)
+            _hub_controller_states[cid] = reachable
+        if prev is True and reachable is False:
+            err = str(row.get("error") or row.get("error_kind") or "unreachable")
+            pending_alerts.append((
+                "hub_controller_offline",
+                cid,
+                f"Hub controller offline: {label}",
+                f"{label} ({cid}) stopped answering: {err}.",
+                {"controller_id": cid, "label": label, "url": row.get("url"), "error": err},
+            ))
+        elif prev is False and reachable is True:
+            pending_alerts.append((
+                "hub_controller_recovered",
+                cid,
+                f"Hub controller recovered: {label}",
+                f"{label} ({cid}) is reachable again.",
+                {"controller_id": cid, "label": label, "url": row.get("url")},
+            ))
+
+    for m in machines or []:
+        if not isinstance(m, dict):
+            continue
+        if m.get("last_known") is True or m.get("location_reachable") is not True:
+            continue
+        loc_id = str(m.get("location_id") or "").strip()
+        mid = str(m.get("machine") or "").strip()
+        if not loc_id or not mid:
+            continue
+        node_key = f"{loc_id}:{mid}"
+        m_label = str(m.get("label") or mid)
+        loc_label = str(m.get("location") or loc_id)
+        state = str(m.get("state") or "").lower()
+        is_offline = (m.get("reachable") is False) or (state == "offline")
+        is_online = (m.get("reachable") is True) and not is_offline
+
+        if m.get("lite_off") is not True and (is_online or is_offline):
+            with _hub_alert_lock:
+                prev_node = _hub_node_states.get(node_key)
+                _hub_node_states[node_key] = is_online
+            if prev_node is True and not is_online:
+                reason = str(m.get("node_detail") or m.get("node_reason") or m.get("reach_reason") or "unreachable")
+                pending_alerts.append((
+                    "hub_node_offline",
+                    node_key,
+                    f"Hub node offline: {m_label}",
+                    f"{m_label} at {loc_label} went offline ({reason}).",
+                    {"controller_id": loc_id, "machine": mid, "label": m_label, "location": loc_label, "reason": reason},
+                ))
+
+        if is_online:
+            att_code = str(m.get("attention_code") or "")
+            mac_workers = workers_by_mac.get((loc_id, mid), [])
+            stuck_workers = [
+                w for w in mac_workers
+                if w.get("online") and w.get("ready") is False
+                and not w.get("busy") and not w.get("drained") and not w.get("maintenance")
+            ]
+            stuck_now = (att_code in {"studio_down", "studio_not_ready", "job_stalled"}) or bool(stuck_workers)
+            with _hub_alert_lock:
+                prev_stuck = _hub_studio_stuck_states.get(node_key)
+                _hub_studio_stuck_states[node_key] = stuck_now
+            if prev_stuck is False and stuck_now is True:
+                detail = str(m.get("attention") or (
+                    ", ".join(sorted({_studio_word(w) for w in stuck_workers})) + " studio not ready"
+                    if stuck_workers else "Studio stuck"
+                ))
+                pending_alerts.append((
+                    "hub_studio_stuck",
+                    node_key,
+                    f"Hub studio stuck: {m_label}",
+                    f"{m_label} at {loc_label}: {detail}.",
+                    {
+                        "controller_id": loc_id,
+                        "machine": mid,
+                        "label": m_label,
+                        "location": loc_label,
+                        "attention_code": att_code or None,
+                        "detail": detail,
+                    },
+                ))
+
+    for event_type, subject, title, message, details in pending_alerts:
+        try:
+            if fleet_alerts.notify_transition(event_type, subject, title, message, details=details):
+                emitted.append((event_type, subject))
+        except Exception:  # noqa: BLE001 - alerts must never break fleet polling
+            log.warning("hub alert %s (%s) failed", event_type, subject, exc_info=True)
+    return emitted
+
+
+def _run_catalog_sync(provider_id: str) -> None:
+    try:
+        from .providers import registry
+
+        result = registry.refresh(provider_id)
+        if result is not None and getattr(result, "error", None) is None:
+            seed_enabled_installed(provider_id)
+    except Exception:  # noqa: BLE001 - background sync must never crash poller
+        log.warning("catalog revision sync failed for %s", provider_id, exc_info=True)
+    finally:
+        with _catalog_sync_lock:
+            _catalog_sync_inflight.discard(provider_id)
+
+
+def _trigger_catalog_sync(provider_id: str) -> bool:
+    with _catalog_sync_lock:
+        if provider_id in _catalog_sync_inflight:
+            return False
+        _catalog_sync_inflight.add(provider_id)
+    thread = threading.Thread(
+        target=_run_catalog_sync,
+        args=(provider_id,),
+        name=f"catalog-sync-{provider_id}",
+        daemon=True,
+    )
+    thread.start()
+    return True
+
+
+def check_catalog_revisions(rows: list[dict]) -> list[str]:
+    """Trigger background model refresh + seeding whenever a controller's `catalog_revision` changes."""
+    triggered: list[str] = []
+    to_sync: list[str] = []
+    for row in rows or []:
+        if not isinstance(row, dict) or row.get("reachable") is not True:
+            continue
+        cid = str(row.get("id") or "").strip()
+        rev = str(row.get("catalog_revision") or "").strip()
+        pid = str(row.get("provider_id") or (provider_id_for(cid) if cid else "")).strip()
+        if not cid or not rev or not pid:
+            continue
+        with _catalog_sync_lock:
+            prev = _last_catalog_revisions.get(cid)
+            _last_catalog_revisions[cid] = rev
+        if prev is not None and rev != prev:
+            to_sync.append(pid)
+    for pid in to_sync:
+        if _trigger_catalog_sync(pid):
+            triggered.append(pid)
+    return triggered
+
+
+# ---------------------------------------------------------------------------
+# Upgrade #5: Unified Mac Health (Hub machines + Chrome extension workers)
+# ---------------------------------------------------------------------------
+_GENERIC_MACHINE_KEYS = frozenset({"", "local", "none", "null", "localhost", "this mac", "mac"})
+
+
+def _normalize_machine_key(value: object) -> str:
+    clean = str(value or "").strip().lower()
+    return "" if clean in _GENERIC_MACHINE_KEYS else clean
+
+
+def _normalize_hostname_stem(value: object) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if text.endswith(".local"):
+        text = text[:-6]
+    elif "." in text:
+        text = text.split(".", 1)[0]
+    stem = re.sub(r"[\s_]+", "-", text)
+    stem = re.sub(r"[^a-z0-9-]+", "-", stem).strip("-")
+    return "" if stem in _GENERIC_MACHINE_KEYS else stem
+
+
+def mac_health() -> dict[str, Any]:
+    """Join Hub fleet machines and browser-extension machines into one unified Mac Health view."""
+    from . import extension_workers
+
+    snap = snapshot(allow_stale=True)
+    ext = extension_workers.machines_health_snapshot()
+    latest_ext_version = ext.get("latest_extension_version")
+    ext_machines = [dict(item) for item in (ext.get("machines") or []) if isinstance(item, dict)]
+
+    # Index Hub studio workers per (location_id, machine_id).
+    workers_by_mac: dict[tuple[str, str], list[dict]] = {}
+    for loc in snap.get("locations") or []:
+        if not isinstance(loc, dict):
+            continue
+        loc_id = str(loc.get("id") or "")
+        for w in loc.get("workers") or []:
+            if isinstance(w, dict):
+                workers_by_mac.setdefault((loc_id, str(w.get("machine") or "")), []).append(w)
+
+    # Index extension machines for O(1) join by normalized machine_id or hostname stem.
+    ext_used: set[int] = set()
+    by_ext_id: dict[str, list[int]] = {}
+    by_ext_stem: dict[str, list[int]] = {}
+    for idx, em in enumerate(ext_machines):
+        eid = _normalize_machine_key(em.get("machine_id"))
+        if eid:
+            by_ext_id.setdefault(eid, []).append(idx)
+        for cand in (em.get("machine_name"), em.get("machine_id")):
+            stem = _normalize_hostname_stem(cand)
+            if stem:
+                by_ext_stem.setdefault(stem, []).append(idx)
+
+    def _pop_ext(candidates_id: list[str], candidates_stem: list[str]) -> dict[str, Any] | None:
+        for cid in candidates_id:
+            for idx in by_ext_id.get(cid, []):
+                if idx not in ext_used:
+                    ext_used.add(idx)
+                    return ext_machines[idx]
+        for stem in candidates_stem:
+            for idx in by_ext_stem.get(stem, []):
+                if idx not in ext_used:
+                    ext_used.add(idx)
+                    return ext_machines[idx]
+        return None
+
+    def _workers_block(em: dict[str, Any] | None) -> dict[str, Any]:
+        if em is None:
+            return {
+                "present": False,
+                "total": 0,
+                "online": 0,
+                "busy": 0,
+                "sign_in_needed": 0,
+                "open_breakers": 0,
+                "outdated_extension": 0,
+                "latest_extension_version": latest_ext_version,
+            }
+        return {
+            "present": True,
+            "total": int(em.get("total") or 0),
+            "online": int(em.get("online") or 0),
+            "busy": int(em.get("busy") or 0),
+            "sign_in_needed": int(em.get("sign_in_needed") or 0),
+            "open_breakers": int(em.get("breaker_open") or 0),
+            "outdated_extension": int(em.get("outdated") or 0),
+            "latest_extension_version": latest_ext_version,
+        }
+
+    def _row_status(hub_block: dict[str, Any], hub_state: str, workers_block: dict[str, Any]) -> str:
+        hub_present = bool(hub_block.get("present"))
+        ext_present = bool(workers_block.get("present"))
+        hub_offline = hub_present and (hub_block.get("reachable") is False or hub_state == "offline")
+        ext_offline = ext_present and workers_block["total"] > 0 and workers_block["online"] == 0
+
+        if (hub_present and ext_present and hub_offline and ext_offline) or (
+            hub_present and not ext_present and hub_offline
+        ) or (ext_present and not hub_present and ext_offline):
+            return "offline"
+
+        hub_attention = hub_present and (
+            hub_offline
+            or hub_state == "needs_attention"
+            or (hub_block["studios_total"] > 0 and hub_block["studios_ready"] < hub_block["studios_total"])
+        )
+        ext_attention = ext_present and (
+            ext_offline
+            or workers_block["sign_in_needed"] > 0
+            or workers_block["open_breakers"] > 0
+            or workers_block["outdated_extension"] > 0
+            or (workers_block["total"] > 0 and workers_block["online"] < workers_block["total"])
+        )
+        if hub_attention or ext_attention:
+            return "attention"
+        return "healthy"
+
+    local_host_stem = ""
+    try:
+        local_host_stem = _normalize_hostname_stem(socket.gethostname())
+    except OSError:
+        local_host_stem = ""
+
+    rows: list[dict[str, Any]] = []
+    for m in snap.get("machines") or []:
+        if not isinstance(m, dict):
+            continue
+        loc_id = str(m.get("location_id") or "")
+        mid = str(m.get("machine") or "")
+        mac_workers = workers_by_mac.get((loc_id, mid), [])
+        studios_total = len(mac_workers)
+        studios_ready = sum(
+            1 for w in mac_workers
+            if w.get("online") and w.get("ready") is True
+            and not w.get("maintenance") and not w.get("quarantined")
+        )
+        hub_block = {
+            "present": True,
+            "location": m.get("location") or loc_id or None,
+            "reachable": m.get("reachable"),
+            "studios_ready": studios_ready,
+            "studios_total": studios_total,
+            "app_version": m.get("app_version"),
+            "free_ram_gb": m.get("available_gb"),
+        }
+        id_candidates = [c for c in (_normalize_machine_key(mid),) if c]
+        stem_candidates: list[str] = []
+        for cand in (m.get("label"), mid if mid != "local" else None, local_host_stem if m.get("location_local") and mid == "local" else None):
+            stem = _normalize_hostname_stem(cand)
+            if stem and stem not in stem_candidates:
+                stem_candidates.append(stem)
+
+        matched_ext = _pop_ext(id_candidates, stem_candidates)
+        workers_block = _workers_block(matched_ext)
+        hub_state = str(m.get("state") or "").lower()
+        status = _row_status(hub_block, hub_state, workers_block)
+
+        resolved_mid = (matched_ext.get("machine_id") if matched_ext else None) or (mid if mid and mid != "local" else None)
+        display_name = str(
+            (m.get("label") if not _is_generic_label(m.get("label")) else None)
+            or (matched_ext.get("machine_name") if matched_ext else None)
+            or m.get("label")
+            or resolved_mid
+            or mid
+            or "Mac"
+        )
+        key = str(resolved_mid or (f"{loc_id}:{mid}" if loc_id or mid else display_name))
+        rows.append({
+            "key": key,
+            "name": display_name,
+            "machine_id": resolved_mid,
+            "hub": hub_block,
+            "workers": workers_block,
+            "status": status,
+        })
+
+    for idx, em in enumerate(ext_machines):
+        if idx in ext_used:
+            continue
+        workers_block = _workers_block(em)
+        hub_block = {
+            "present": False,
+            "location": None,
+            "reachable": None,
+            "studios_ready": 0,
+            "studios_total": 0,
+            "app_version": None,
+            "free_ram_gb": None,
+        }
+        status = _row_status(hub_block, "", workers_block)
+        mid = em.get("machine_id")
+        name = str(em.get("machine_name") or mid or "Mac")
+        rows.append({
+            "key": str(mid or name),
+            "name": name,
+            "machine_id": mid,
+            "hub": hub_block,
+            "workers": workers_block,
+            "status": status,
+        })
+
+    order = {"offline": 0, "attention": 1, "healthy": 2}
+    rows.sort(key=lambda r: (order.get(r["status"], 3), str(r["name"]).lower(), str(r["key"]).lower()))
+    return {
+        "ok": True,
+        "latest_extension_version": latest_ext_version,
+        "summary": {
+            "total": len(rows),
+            "healthy": sum(1 for r in rows if r["status"] == "healthy"),
+            "attention": sum(1 for r in rows if r["status"] == "attention"),
+            "offline": sum(1 for r in rows if r["status"] == "offline"),
+        },
+        "machines": rows,
+    }

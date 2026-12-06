@@ -34,9 +34,13 @@ SCHEMA = 1
 TOKEN_PREFIX = "gwp_"
 #: Reusable, time-limited remote fleet join token (`gwe_...`).
 FLEET_JOIN_PREFIX = "gwe_"
-#: Default TTL for a fleet join code (24 hours) and maximum allowed TTL (30 days).
+#: Reusable, time-limited Hub controller join token (`gwc_...`).
+CONTROLLER_JOIN_PREFIX = "gwc_"
+#: Default TTL for a join code (24 hours) and maximum allowed TTL (30 days).
 DEFAULT_FLEET_JOIN_TTL_HOURS = 24.0
 MAX_FLEET_JOIN_TTL_HOURS = 24.0 * 30.0
+DEFAULT_CONTROLLER_JOIN_TTL_HOURS = 24.0
+MAX_CONTROLLER_JOIN_TTL_HOURS = 24.0 * 30.0
 #: Tailscale CGNAT range.
 _TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
 #: A bind that still answers on 127.0.0.1 — the pairing endpoint is loopback-only.
@@ -255,28 +259,34 @@ def encode_join_code(url: str, token: str) -> str:
     return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
 
 
-def _fleet_join_row(state: dict) -> dict | None:
-    row = state.get("fleetJoin")
+def _join_row(state: dict, state_key: str) -> dict | None:
+    row = state.get(state_key)
     if not isinstance(row, dict) or not isinstance(row.get("digest"), str) or not row["digest"]:
         return None
     return row
 
 
-def mint_fleet_join(*, ttl_hours: float = DEFAULT_FLEET_JOIN_TTL_HOURS,
-                    url: str | None = None, now: float | None = None) -> dict:
-    """Mint a reusable time-limited Fleet Join Code (`gwe_...`), stored hashed in pairing state."""
+def _mint_join(
+    state_key: str,
+    prefix: str,
+    *,
+    ttl_hours: float = DEFAULT_FLEET_JOIN_TTL_HOURS,
+    max_ttl_hours: float = MAX_FLEET_JOIN_TTL_HOURS,
+    url: str | None = None,
+    now: float | None = None,
+) -> dict:
     if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, (int, float)):
         raise ValueError("ttl_hours must be a positive number")
     hours = float(ttl_hours)
-    if hours <= 0 or hours > MAX_FLEET_JOIN_TTL_HOURS or not (hours < float("inf")):
-        raise ValueError(f"ttl_hours must be between 0 and {int(MAX_FLEET_JOIN_TTL_HOURS)}")
+    if hours <= 0 or hours > max_ttl_hours or not (hours < float("inf")):
+        raise ValueError(f"ttl_hours must be between 0 and {int(max_ttl_hours)}")
     chosen_url = _clean_join_url(url) if url is not None and str(url).strip() else remote_url()
     ts = time.time() if now is None else float(now)
     expires_at = ts + hours * 3600.0
-    token = FLEET_JOIN_PREFIX + secrets.token_urlsafe(32)
+    token = prefix + secrets.token_urlsafe(32)
     with _lock:
         state = _state()
-        state["fleetJoin"] = {
+        state[state_key] = {
             "digest": admin_session._digest(token),
             "created_at": ts,
             "expires_at": expires_at,
@@ -294,10 +304,9 @@ def mint_fleet_join(*, ttl_hours: float = DEFAULT_FLEET_JOIN_TTL_HOURS,
     }
 
 
-def fleet_join_status(*, now: float | None = None) -> dict:
-    """Current Fleet Join Code metadata (never the token or its digest)."""
+def _join_status(state_key: str, *, now: float | None = None) -> dict:
     ts = time.time() if now is None else float(now)
-    row = _fleet_join_row(_state())
+    row = _join_row(_state(), state_key)
     if row is None:
         return {
             "ok": True,
@@ -325,32 +334,30 @@ def fleet_join_status(*, now: float | None = None) -> dict:
     }
 
 
-def revoke_fleet_join() -> bool:
-    """Revoke any active Fleet Join Code immediately."""
+def _revoke_join(state_key: str) -> bool:
     with _lock:
         state = _state()
-        existed = _fleet_join_row(state) is not None
-        if "fleetJoin" in state:
-            state.pop("fleetJoin", None)
+        existed = _join_row(state, state_key) is not None
+        if state_key in state:
+            state.pop(state_key, None)
             _save(state)
         return existed
 
 
-def _extract_fleet_join_token(authorization: str | None) -> str | None:
+def _extract_join_token(authorization: str | None, prefix: str) -> str | None:
     bearer = (authorization or "").strip()
     if not bearer.lower().startswith("bearer "):
         return None
     token = bearer[7:].strip()
-    return token if token.startswith(FLEET_JOIN_PREFIX) else None
+    return token if token.startswith(prefix) else None
 
 
-def verify_fleet_join(authorization: str | None, *, now: float | None = None) -> bool:
-    """True when `authorization` carries a live, non-expired `gwe_...` fleet join token."""
-    token = _extract_fleet_join_token(authorization)
+def _verify_join(state_key: str, prefix: str, authorization: str | None, *, now: float | None = None) -> bool:
+    token = _extract_join_token(authorization, prefix)
     if token is None:
         return False
     ts = time.time() if now is None else float(now)
-    row = _fleet_join_row(_state())
+    row = _join_row(_state(), state_key)
     if row is None:
         return False
     expires_at = row.get("expires_at")
@@ -359,15 +366,14 @@ def verify_fleet_join(authorization: str | None, *, now: float | None = None) ->
     return secrets.compare_digest(admin_session._digest(token), row["digest"])
 
 
-def record_fleet_join_use(authorization: str | None, *, now: float | None = None) -> bool:
-    """Verify the fleet join token and atomically increment its use count."""
-    token = _extract_fleet_join_token(authorization)
+def _record_join_use(state_key: str, prefix: str, authorization: str | None, *, now: float | None = None) -> bool:
+    token = _extract_join_token(authorization, prefix)
     if token is None:
         return False
     ts = time.time() if now is None else float(now)
     with _lock:
         state = _state()
-        row = _fleet_join_row(state)
+        row = _join_row(state, state_key)
         if row is None:
             return False
         expires_at = row.get("expires_at")
@@ -379,3 +385,62 @@ def record_fleet_join_use(authorization: str | None, *, now: float | None = None
         row["last_used_at"] = ts
         _save(state)
         return True
+
+
+def mint_fleet_join(*, ttl_hours: float = DEFAULT_FLEET_JOIN_TTL_HOURS,
+                    url: str | None = None, now: float | None = None) -> dict:
+    """Mint a reusable time-limited Fleet Join Code (`gwe_...`), stored hashed in pairing state."""
+    return _mint_join("fleetJoin", FLEET_JOIN_PREFIX, ttl_hours=ttl_hours, url=url, now=now)
+
+
+def fleet_join_status(*, now: float | None = None) -> dict:
+    """Current Fleet Join Code metadata (never the token or its digest)."""
+    return _join_status("fleetJoin", now=now)
+
+
+def revoke_fleet_join() -> bool:
+    """Revoke any active Fleet Join Code immediately."""
+    return _revoke_join("fleetJoin")
+
+
+def verify_fleet_join(authorization: str | None, *, now: float | None = None) -> bool:
+    """True when `authorization` carries a live, non-expired `gwe_...` fleet join token."""
+    return _verify_join("fleetJoin", FLEET_JOIN_PREFIX, authorization, now=now)
+
+
+def record_fleet_join_use(authorization: str | None, *, now: float | None = None) -> bool:
+    """Verify the fleet join token and atomically increment its use count."""
+    return _record_join_use("fleetJoin", FLEET_JOIN_PREFIX, authorization, now=now)
+
+
+def mint_controller_join(*, ttl_hours: float = DEFAULT_CONTROLLER_JOIN_TTL_HOURS,
+                         url: str | None = None, now: float | None = None) -> dict:
+    """Mint a reusable time-limited Hub Controller Join Code (`gwc_...`), stored hashed in pairing state."""
+    return _mint_join(
+        "controllerJoin",
+        CONTROLLER_JOIN_PREFIX,
+        ttl_hours=ttl_hours,
+        max_ttl_hours=MAX_CONTROLLER_JOIN_TTL_HOURS,
+        url=url,
+        now=now,
+    )
+
+
+def controller_join_status(*, now: float | None = None) -> dict:
+    """Current Hub Controller Join Code metadata (never the token or its digest)."""
+    return _join_status("controllerJoin", now=now)
+
+
+def revoke_controller_join() -> bool:
+    """Revoke any active Hub Controller Join Code immediately."""
+    return _revoke_join("controllerJoin")
+
+
+def verify_controller_join(authorization: str | None, *, now: float | None = None) -> bool:
+    """True when `authorization` carries a live, non-expired `gwc_...` controller join token."""
+    return _verify_join("controllerJoin", CONTROLLER_JOIN_PREFIX, authorization, now=now)
+
+
+def record_controller_join_use(authorization: str | None, *, now: float | None = None) -> bool:
+    """Verify the controller join token and atomically increment its use count."""
+    return _record_join_use("controllerJoin", CONTROLLER_JOIN_PREFIX, authorization, now=now)

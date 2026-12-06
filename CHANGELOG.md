@@ -10,6 +10,12 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.332 — 2026-12-06
+
+- **Direct Hub Pull (`Standalone + Fleet`) & Starvation Guard:** Supports direct worker claiming in `claim_pool.py` (with `GET/PUT /admin/api/fleet/claim-pool`, auto-enable on Hub enrollment, and a Fleet Claim Pool toggle), preferring warm `resident_models` while letting jobs waiting `>= 300 s` (`resident_starvation_seconds`) bypass resident affinity so cold-model jobs never starve.
+- **One-Paste Hub Join & Ephemeral Port/IP Auto-Rebind:** Accepts Hub Connect Bundles (`POST /admin/api/fleet/controllers`), mints reusable 24 h `gwc_...` Controller Join Codes (`POST/GET/DELETE /admin/api/fleet/controller-join` + `controllers/enroll`), and accepts controller-authenticated `/admin/api/fleet/controllers/{id}/rebind` heartbeats without losing credentials or per-model choices.
+- **Unified Hub Alerts, Auto Catalog Sync & Unified Mac Health:** Fires cooldown-deduplicated Discord/Telegram/webhook alerts on `hub_controller_offline`, `hub_controller_recovered`, `hub_node_offline`, and `hub_studio_stuck`, automatically refreshes models on `catalog_revision` changes, and adds `GET /admin/api/fleet/mac-health` + the **Unified Mac Health** panel in the UI.
+
 ## 0.2.331 — 2026-12-06
 
 - **Remote Multi-Mac Join Fleet (`gwe_...` / `fleet-enroll`):** Generates reusable 24 h Fleet Join Codes in Gateway's Workers panel so remote Macs enroll worker tokens (`ekw_...`) and a scoped manager token (`ewm_...`) in one step over LAN or Tailscale.
