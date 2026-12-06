@@ -12,20 +12,33 @@ are kept.
 """
 from __future__ import annotations
 
+import base64
+import ipaddress
 import json
 import os
+import re
 import secrets
+import socket
+import subprocess
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
 from . import admin_session
-from .config import APP_SUPPORT, bind_host, bind_port, write_secret
+from .config import APP_SUPPORT, bind_host, bind_port, get as config_get, write_secret
 
 SCHEMA = 1
 #: Distinct from the worker prefix (`ekw_`) and from any gateway key.
 TOKEN_PREFIX = "gwp_"
+#: Reusable, time-limited remote fleet join token (`gwe_...`).
+FLEET_JOIN_PREFIX = "gwe_"
+#: Default TTL for a fleet join code (24 hours) and maximum allowed TTL (30 days).
+DEFAULT_FLEET_JOIN_TTL_HOURS = 24.0
+MAX_FLEET_JOIN_TTL_HOURS = 24.0 * 30.0
+#: Tailscale CGNAT range.
+_TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
 #: A bind that still answers on 127.0.0.1 — the pairing endpoint is loopback-only.
 _LOOPBACK_BINDS = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"}
 
@@ -164,3 +177,205 @@ def status() -> dict:
         "machine_id": state.get("machineId"),
         "token_live": bool(_token(state)) and enabled() and _url() is not None,
     }
+
+
+def _candidate_ipv4s() -> list[str]:
+    """Collect local IPv4 addresses quickly without blocking on external network calls."""
+    found: list[str] = []
+    try:
+        proc = subprocess.run(
+            ["ifconfig"],
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            found.extend(re.findall(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\b", proc.stdout))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not found:
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, family=socket.AF_INET):
+                found.append(info[4][0])
+        except OSError:
+            pass
+    return found
+
+
+def _detect_remote_host() -> str | None:
+    """Prefer a Tailscale CGNAT IPv4 (`100.64.0.0/10`), then a private LAN IPv4."""
+    tailscale_ip: str | None = None
+    lan_ip: str | None = None
+    for raw in _candidate_ipv4s():
+        try:
+            addr = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if not isinstance(addr, ipaddress.IPv4Address) or addr.is_loopback or addr.is_link_local:
+            continue
+        if addr in _TAILSCALE_V4:
+            if tailscale_ip is None:
+                tailscale_ip = str(addr)
+        elif addr.is_private and lan_ip is None:
+            lan_ip = str(addr)
+    return tailscale_ip or lan_ip
+
+
+def _clean_join_url(url: str) -> str:
+    text = str(url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        raise ValueError("Gateway URL must be a valid http:// or https:// URL")
+    return text
+
+
+def remote_url() -> str:
+    """Best-effort reachable Gateway URL for remote Macs, falling back to loopback."""
+    configured = str(config_get("GATEWAY_PUBLIC_URL", "") or "").strip()
+    if configured:
+        try:
+            return _clean_join_url(configured)
+        except ValueError:
+            pass
+    host = bind_host()
+    port = bind_port()
+    if host not in {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"}:
+        formatted = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        return f"http://{formatted}:{port}"
+    detected = _detect_remote_host()
+    if detected:
+        return f"http://{detected}:{port}"
+    return f"http://127.0.0.1:{port}"
+
+
+def encode_join_code(url: str, token: str) -> str:
+    """Compact base64url-encoded JSON payload containing `url` and `token`."""
+    payload = json.dumps({"url": url, "token": token}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _fleet_join_row(state: dict) -> dict | None:
+    row = state.get("fleetJoin")
+    if not isinstance(row, dict) or not isinstance(row.get("digest"), str) or not row["digest"]:
+        return None
+    return row
+
+
+def mint_fleet_join(*, ttl_hours: float = DEFAULT_FLEET_JOIN_TTL_HOURS,
+                    url: str | None = None, now: float | None = None) -> dict:
+    """Mint a reusable time-limited Fleet Join Code (`gwe_...`), stored hashed in pairing state."""
+    if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, (int, float)):
+        raise ValueError("ttl_hours must be a positive number")
+    hours = float(ttl_hours)
+    if hours <= 0 or hours > MAX_FLEET_JOIN_TTL_HOURS or not (hours < float("inf")):
+        raise ValueError(f"ttl_hours must be between 0 and {int(MAX_FLEET_JOIN_TTL_HOURS)}")
+    chosen_url = _clean_join_url(url) if url is not None and str(url).strip() else remote_url()
+    ts = time.time() if now is None else float(now)
+    expires_at = ts + hours * 3600.0
+    token = FLEET_JOIN_PREFIX + secrets.token_urlsafe(32)
+    with _lock:
+        state = _state()
+        state["fleetJoin"] = {
+            "digest": admin_session._digest(token),
+            "created_at": ts,
+            "expires_at": expires_at,
+            "uses": 0,
+            "last_used_at": None,
+            "url": chosen_url,
+        }
+        _save(state)
+    return {
+        "ok": True,
+        "token": token,
+        "expires_at": expires_at,
+        "url": chosen_url,
+        "join_code": encode_join_code(chosen_url, token),
+    }
+
+
+def fleet_join_status(*, now: float | None = None) -> dict:
+    """Current Fleet Join Code metadata (never the token or its digest)."""
+    ts = time.time() if now is None else float(now)
+    row = _fleet_join_row(_state())
+    if row is None:
+        return {
+            "ok": True,
+            "active": False,
+            "expired": False,
+            "created_at": None,
+            "expires_at": None,
+            "uses": 0,
+            "last_used_at": None,
+            "url": None,
+            "suggested_url": remote_url(),
+        }
+    expires_at = row.get("expires_at")
+    expired = bool(expires_at is None or ts >= float(expires_at))
+    return {
+        "ok": True,
+        "active": not expired,
+        "expired": expired,
+        "created_at": row.get("created_at"),
+        "expires_at": expires_at,
+        "uses": int(row.get("uses") or 0),
+        "last_used_at": row.get("last_used_at"),
+        "url": row.get("url"),
+        "suggested_url": remote_url(),
+    }
+
+
+def revoke_fleet_join() -> bool:
+    """Revoke any active Fleet Join Code immediately."""
+    with _lock:
+        state = _state()
+        existed = _fleet_join_row(state) is not None
+        if "fleetJoin" in state:
+            state.pop("fleetJoin", None)
+            _save(state)
+        return existed
+
+
+def _extract_fleet_join_token(authorization: str | None) -> str | None:
+    bearer = (authorization or "").strip()
+    if not bearer.lower().startswith("bearer "):
+        return None
+    token = bearer[7:].strip()
+    return token if token.startswith(FLEET_JOIN_PREFIX) else None
+
+
+def verify_fleet_join(authorization: str | None, *, now: float | None = None) -> bool:
+    """True when `authorization` carries a live, non-expired `gwe_...` fleet join token."""
+    token = _extract_fleet_join_token(authorization)
+    if token is None:
+        return False
+    ts = time.time() if now is None else float(now)
+    row = _fleet_join_row(_state())
+    if row is None:
+        return False
+    expires_at = row.get("expires_at")
+    if expires_at is None or ts >= float(expires_at):
+        return False
+    return secrets.compare_digest(admin_session._digest(token), row["digest"])
+
+
+def record_fleet_join_use(authorization: str | None, *, now: float | None = None) -> bool:
+    """Verify the fleet join token and atomically increment its use count."""
+    token = _extract_fleet_join_token(authorization)
+    if token is None:
+        return False
+    ts = time.time() if now is None else float(now)
+    with _lock:
+        state = _state()
+        row = _fleet_join_row(state)
+        if row is None:
+            return False
+        expires_at = row.get("expires_at")
+        if expires_at is None or ts >= float(expires_at):
+            return False
+        if not secrets.compare_digest(admin_session._digest(token), row["digest"]):
+            return False
+        row["uses"] = int(row.get("uses") or 0) + 1
+        row["last_used_at"] = ts
+        _save(state)
+        return True

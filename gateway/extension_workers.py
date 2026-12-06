@@ -57,11 +57,21 @@ QUOTA_EXHAUSTED_PROBE_SECONDS = 12 * 3600
 _QUOTA_ERROR_RE = re.compile(
     r"quota_exceeded|insufficient|out of credits|credit limit|rate.?limit|429", re.IGNORECASE
 )
+_CANCELLED_ERROR_RE = re.compile(r"\b(cancel+ed|cancel+ing|aborted)\b", re.IGNORECASE)
+#: Consecutive-failure circuit breaker defaults (5 failures -> 15m -> 30m -> 60m cap).
+BREAKER_FAILURE_THRESHOLD = 5
+BREAKER_BASE_SECONDS = 900.0
+BREAKER_MAX_SECONDS = 3600.0
 #: The largest finished file a worker may upload (Flow clips run to 256 MB, handoff §8).
 MAX_RESULT_BYTES = 256 * 1024 * 1024
 TOKEN_PREFIX = "ekw_"
 MANAGER_TOKEN_PREFIX = "ewm_"
 _ON = {"1", "true", "yes", "on"}
+
+_state_lock = threading.Lock()
+_sign_in_alert_state: dict[str, bool] = {}
+_machine_online_state: dict[str, bool] = {}
+_free_tier_exhausted_state: dict[str, bool] = {}
 
 
 def enabled() -> bool:
@@ -241,7 +251,8 @@ def _rows() -> dict[str, dict]:
 
 
 def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
-         dispatch_enabled: bool = False, replace_existing: bool = False) -> str:
+         dispatch_enabled: bool = False, replace_existing: bool = False,
+         machine_id: str | None = None, machine_name: str | None = None) -> str:
     """A new token for this worker, **returned once** and stored only as its digest.
 
     Minting again for the same worker revokes its earlier token, so one worker has one key.
@@ -254,6 +265,8 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
         raise ValueError("a manager needs its explicit worker_ids scope (at most 128)")
     if type(dispatch_enabled) is not bool:
         raise ValueError("dispatch_enabled must be an explicit boolean")
+    clean_mid = _clean_machine_field(machine_id)
+    clean_mname = _clean_machine_field(machine_name)
     prefix = MANAGER_TOKEN_PREFIX if kind == "manager" else TOKEN_PREFIX
     token = prefix + secrets.token_urlsafe(32)
     now = time.time()
@@ -276,6 +289,18 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
              if r.get("worker_id") == worker_id and r.get("billing_tier") in BILLING_TIERS),
             "free",
         )
+        prev_mid = next(
+            (r.get("machine_id") for r in reversed(list(rows.values()))
+             if r.get("worker_id") == worker_id and isinstance(r.get("machine_id"), str) and r.get("machine_id")),
+            None,
+        )
+        prev_mname = next(
+            (r.get("machine_name") for r in reversed(list(rows.values()))
+             if r.get("worker_id") == worker_id and isinstance(r.get("machine_name"), str) and r.get("machine_name")),
+            None,
+        )
+        eff_mid = clean_mid if clean_mid is not None else prev_mid
+        eff_mname = clean_mname if clean_mname is not None else prev_mname
         for row in rows.values():
             if row.get("worker_id") == worker_id and not row.get("revoked_at"):
                 row["revoked_at"] = now
@@ -283,6 +308,8 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
                                               "created_at": now, "revoked_at": None,
                                               "dispatch_enabled": dispatch_enabled if kind != "manager" else False,
                                               **({"billing_tier": prev_tier} if kind != "manager" else {}),
+                                              **({"machine_id": eff_mid} if kind != "manager" and eff_mid else {}),
+                                              **({"machine_name": eff_mname} if kind != "manager" and eff_mname else {}),
                                               "credential_generation": uuid.uuid4().hex,
                                               # Owner, 2026-12-03: the token must be readable again any
                                               # time ("it's on my own computer"). Kept beside the digest
@@ -292,6 +319,8 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
                                               **({"worker_ids": sorted(set(worker_ids))} if kind == "manager" else {})}
         admin_session._write(_tokens_path(), {"workers": rows})
         broker.clear_inventory(worker_id)
+    if kind != "manager" and (eff_mid or eff_mname):
+        _persist_worker_machine(worker_id, eff_mid, eff_mname, now=now)
     return token
 
 
@@ -365,6 +394,12 @@ def forget(worker_id: str) -> int:
             admin_session._write(_tokens_path(), {"workers": rows})
             broker.workers.pop(worker_id, None)
             broker.clear_inventory(worker_id)
+            try:
+                from . import runtime
+                runtime.store.extension_worker_delete_breaker(worker_id)
+                runtime.store.extension_worker_delete_metadata(worker_id)
+            except Exception:  # noqa: BLE001 - runtime store absent in isolated tests
+                pass
         return len(doomed)
 
 
@@ -516,6 +551,223 @@ def _version_key(version: Any) -> tuple[int, ...] | None:
     return tuple(parts) if parts else None
 
 
+def _clean_machine_field(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 120 or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return None
+    return cleaned
+
+
+def _extract_machine_info(body: Any, telemetry: Any = None) -> tuple[str | None, str | None]:
+    """Read `(machine_id, machine_name)` from telemetry facts/root or top-level payload."""
+    id_candidates: list[Any] = []
+    name_candidates: list[Any] = []
+    for source in (telemetry, body):
+        if not isinstance(source, dict):
+            continue
+        facts = source.get("facts")
+        if isinstance(facts, dict):
+            id_candidates.extend((facts.get("machineId"), facts.get("machine_id")))
+            name_candidates.extend((facts.get("machineName"), facts.get("machine_name")))
+        id_candidates.extend((source.get("machineId"), source.get("machine_id")))
+        name_candidates.extend((source.get("machineName"), source.get("machine_name")))
+    machine_id = next((c for raw in id_candidates if (c := _clean_machine_field(raw)) is not None), None)
+    machine_name = next((c for raw in name_candidates if (c := _clean_machine_field(raw)) is not None), None)
+    return machine_id, machine_name
+
+
+def _persist_worker_machine(worker_id: str, machine_id: str | None, machine_name: str | None,
+                            *, now: float | None = None) -> None:
+    if not machine_id and not machine_name:
+        return
+    try:
+        from . import runtime
+        runtime.store.extension_worker_set_machine(worker_id, machine_id, machine_name, now=now)
+    except Exception:  # noqa: BLE001 - runtime store absent in isolated tests
+        pass
+
+
+def _default_breaker() -> dict[str, Any]:
+    return {"open": False, "consecutive_failures": 0, "open_until": None, "last_error": None}
+
+
+def _breaker_status(worker_id: str, *, now: float | None = None) -> dict[str, Any]:
+    try:
+        from . import runtime
+        return runtime.store.extension_worker_breaker_get(worker_id, now=now)
+    except Exception:  # noqa: BLE001
+        return _default_breaker()
+
+
+def _all_breakers(*, now: float | None = None) -> dict[str, dict[str, Any]]:
+    try:
+        from . import runtime
+        return runtime.store.extension_worker_breakers_all(now=now)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _breaker_is_open(worker_id: str, *, now: float | None = None) -> bool:
+    return bool(_breaker_status(worker_id, now=now).get("open"))
+
+
+def _record_worker_job_outcome(
+    worker_id: str,
+    *,
+    succeeded: bool,
+    error: str = "",
+    quota_limit: bool = False,
+    cancelled: bool = False,
+) -> None:
+    if not worker_id:
+        return
+    try:
+        from . import fleet_alerts, runtime
+
+        if succeeded:
+            runtime.store.extension_worker_record_success(worker_id)
+            return
+        if quota_limit or cancelled:
+            return
+        cb, just_opened = runtime.store.extension_worker_record_failure(
+            worker_id,
+            error,
+            threshold=BREAKER_FAILURE_THRESHOLD,
+            base_cooldown=BREAKER_BASE_SECONDS,
+            max_cooldown=BREAKER_MAX_SECONDS,
+        )
+        if just_opened:
+            fleet_alerts.notify_transition(
+                "circuit_breaker_open",
+                worker_id,
+                f"Circuit breaker opened: {worker_id}",
+                f"Worker {worker_id} hit {cb['consecutive_failures']} consecutive failures and is paused. Last error: {cb.get('last_error') or 'unknown'}",
+                details={"worker_id": worker_id, **cb},
+            )
+    except Exception:  # noqa: BLE001 - isolated unit tests without runtime store
+        pass
+
+
+def _is_cancelled_failure(body: Any, error: str, worker_id: str, job_id: str) -> bool:
+    if isinstance(body, dict) and (
+        body.get("cancelled") is True or str(body.get("code") or "").strip().upper() == "CANCELLED"
+    ):
+        return True
+    if _CANCELLED_ERROR_RE.search(error or ""):
+        return True
+    try:
+        from . import runtime
+
+        wanted = upstream_id(worker_id, job_id)
+        rows = runtime.store.jobs_for_upstream_batches([wanted])
+        for row in rows:
+            if row.get("upstream_job_id") == wanted and (
+                row.get("status") == "cancelled" or row.get("cancel_requested_at") is not None
+            ):
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def _maybe_alert_sign_in(
+    subject: str,
+    *,
+    worker_id: str,
+    provider: str | None,
+    account_id: str | None,
+    sign_in: str | None,
+    attention: bool,
+) -> None:
+    needs = (sign_in is not None and sign_in != "signed_in") or bool(attention)
+    with _state_lock:
+        prev = _sign_in_alert_state.get(subject)
+        if needs:
+            if prev is True:
+                return
+            _sign_in_alert_state[subject] = True
+        elif sign_in == "signed_in" and not attention:
+            _sign_in_alert_state[subject] = False
+            return
+        else:
+            return
+    from . import fleet_alerts
+
+    who = f"{worker_id} ({provider} · {account_id})" if provider and account_id else worker_id
+    reason = sign_in if sign_in and sign_in != "signed_in" else "attention"
+    fleet_alerts.notify_transition(
+        "needs_sign_in",
+        subject,
+        f"Sign-in needed: {worker_id}",
+        f"Worker {who} requires Google sign-in ({reason}).",
+        details={
+            "worker_id": worker_id,
+            "provider": provider,
+            "account_id": account_id,
+            "sign_in": sign_in,
+            "attention": bool(attention),
+        },
+    )
+
+
+def _check_free_tier_exhausted(provider: str | None = None) -> None:
+    """Emit `free_tier_exhausted` when all paired free-tier workers for `provider` are exhausted."""
+    try:
+        from . import fleet_alerts, runtime
+
+        now = time.time()
+        with admin_session._lock, broker._lock:
+            rows = _rows()
+            free_workers: list[tuple[str, str, str]] = []
+            for row in rows.values():
+                if row.get("kind") not in KINDS or row.get("revoked_at"):
+                    continue
+                if (row.get("billing_tier") or "free") != "free":
+                    continue
+                wid = str(row.get("worker_id") or "")
+                entry = broker.workers.get(wid) or {}
+                acct = entry.get("account") if _current_worker(entry, rows) else None
+                if not isinstance(acct, dict) or not acct.get("provider") or not acct.get("account_id"):
+                    continue
+                prov = str(acct["provider"])
+                if provider and prov != provider:
+                    continue
+                free_workers.append((wid, prov, str(acct["account_id"])))
+        if not free_workers:
+            return
+        by_provider: dict[str, list[tuple[str, str]]] = {}
+        for wid, prov, acct_id in free_workers:
+            by_provider.setdefault(prov, []).append((wid, acct_id))
+        for prov, pairs in by_provider.items():
+            any_ready = False
+            for _wid, acct_id in pairs:
+                q = runtime.store.extension_account_quota_status(prov, acct_id, now=now)
+                if not q.get("is_exhausted"):
+                    any_ready = True
+                    break
+            with _state_lock:
+                prev = _free_tier_exhausted_state.get(prov)
+                if not any_ready:
+                    if prev is True:
+                        continue
+                    _free_tier_exhausted_state[prov] = True
+                else:
+                    _free_tier_exhausted_state[prov] = False
+                    continue
+            fleet_alerts.notify_transition(
+                "free_tier_exhausted",
+                prov,
+                f"Free-tier quota exhausted ({prov})",
+                f"All {len(pairs)} free-tier {prov} worker account(s) are exhausted.",
+                details={"provider": prov, "workers": [wid for wid, _ in pairs]},
+                now=now,
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class _Broker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -536,7 +788,13 @@ class _Broker:
             self.workers[worker["worker_id"]] = entry
         return entry
 
-    def seen(self, worker: dict, telemetry: Any = None, *, extension_version: str | None = None) -> None:
+    def seen(self, worker: dict, telemetry: Any = None, *, extension_version: str | None = None,
+             machine_id: str | None = None, machine_name: str | None = None) -> None:
+        extracted_mid, extracted_mname = _extract_machine_info(None, telemetry)
+        eff_mid = machine_id or extracted_mid
+        eff_mname = machine_name or extracted_mname
+        persist_mid = None
+        persist_mname = None
         with admin_session._lock, self._lock:
             rows = _rows()
             if not _current_worker(worker, rows):
@@ -549,12 +807,37 @@ class _Broker:
                 if credits is not None:
                     entry["credits"] = credits
             version = extension_version or _extract_extension_version(None, telemetry)
+            row = rows.get(worker["_token_id"])
+            dirty = False
             if version is not None:
                 entry["extension_version"] = version
-                row = rows.get(worker["_token_id"])
                 if row is not None and not row.get("revoked_at") and row.get("extension_version") != version:
                     row["extension_version"] = version
-                    admin_session._write(_tokens_path(), {"workers": rows})
+                    dirty = True
+            if eff_mid is not None:
+                entry["machine_id"] = eff_mid
+                if row is not None and not row.get("revoked_at") and row.get("machine_id") != eff_mid:
+                    row["machine_id"] = eff_mid
+                    dirty = True
+                persist_mid = eff_mid
+            elif row is not None and isinstance(row.get("machine_id"), str) and row.get("machine_id"):
+                entry.setdefault("machine_id", row["machine_id"])
+            if eff_mname is not None:
+                entry["machine_name"] = eff_mname
+                if row is not None and not row.get("revoked_at") and row.get("machine_name") != eff_mname:
+                    row["machine_name"] = eff_mname
+                    dirty = True
+                persist_mname = eff_mname
+            elif row is not None and isinstance(row.get("machine_name"), str) and row.get("machine_name"):
+                entry.setdefault("machine_name", row["machine_name"])
+            if dirty:
+                admin_session._write(_tokens_path(), {"workers": rows})
+            live_mid = entry.get("machine_id") or (row.get("machine_id") if row else None)
+            if isinstance(live_mid, str) and live_mid:
+                with _state_lock:
+                    _machine_online_state[live_mid] = True
+        if persist_mid or persist_mname:
+            _persist_worker_machine(worker["worker_id"], persist_mid, persist_mname)
 
     def clear_audio_inventory(self, worker_id: str, token_id: str | None = None) -> None:
         self.clear_inventory(worker_id, token_id, audio_only=True)
@@ -654,6 +937,8 @@ class _Broker:
                     continue
                 rev = row.get("control_revision")
                 if rev is not None and state.get("control_revision") != rev:
+                    continue
+                if _breaker_is_open(str(entry["worker_id"]), now=now):
                     continue
                 candidates.append((
                     str(entry["worker_id"]),
@@ -774,7 +1059,8 @@ class _Broker:
             return True
 
     def answer(self, worker: dict, job_id: str, *, state: str, content: bytes | None = None,
-               media_type: str | None = None, error: str = "", ambiguous: bool = False) -> str:
+               media_type: str | None = None, error: str = "", ambiguous: bool = False,
+               quota_limit: bool = False, cancelled: bool = False) -> str:
         """Give a claimed job its one answer. **The first answer wins**, under the lock.
 
         `live`: the adapter is waiting and takes it. `taken`: a definite answer already landed,
@@ -798,7 +1084,17 @@ class _Broker:
             job.content, job.media_type = content, media_type
             job.error, job.ambiguous, job.state = error, ambiguous, state
             job.changed.set()
-            return "live"
+        if state == "succeeded":
+            _record_worker_job_outcome(worker["worker_id"], succeeded=True)
+        elif state == "failed":
+            _record_worker_job_outcome(
+                worker["worker_id"],
+                succeeded=False,
+                error=error,
+                quota_limit=quota_limit,
+                cancelled=cancelled,
+            )
+        return "live"
 
     def fail_and_requeue_on_limit(self, worker: dict, job_id: str, error: str) -> str:
         """Mark bound account exhausted on quota error and re-offer job if another worker can take it."""
@@ -824,6 +1120,7 @@ class _Broker:
                 reason=error[:200] or "quota_exceeded",
                 now=now,
             )
+            _check_free_tier_exhausted(str(acct["provider"]))
         alternatives: list[tuple[str, str | None, str | None]] = []
         with admin_session._lock, self._lock:
             rows = _rows()
@@ -836,6 +1133,8 @@ class _Broker:
                 if row.get("dispatch_enabled") is not True:
                     continue
                 if not (0 <= now - float(cand.get("seen_at") or 0) < age):
+                    continue
+                if _breaker_is_open(wid, now=now):
                     continue
                 cand_acct = cand.get("account")
                 if job_provider and isinstance(cand_acct, dict) and cand_acct.get("provider") != job_provider:
@@ -879,7 +1178,7 @@ class _Broker:
                         job.message = ""
                         job.changed.set()
                         return "requeued"
-        return self.answer(worker, job_id, state="failed", error=error, ambiguous=False)
+        return self.answer(worker, job_id, state="failed", error=error, ambiguous=False, quota_limit=True)
 
     def forget(self, job: WorkerJob) -> None:
         with self._lock:
@@ -898,7 +1197,14 @@ class _Broker:
             if normalized is not None and any(observation.get(key) != value for key, value in normalized.items()):
                 raise ValueError("account and telemetry.state must report the same worker state")
             self.observe_account(worker, body["account"])
-        self.seen(worker, telemetry, extension_version=_extract_extension_version(body, telemetry))
+        mid, mname = _extract_machine_info(body, telemetry)
+        self.seen(
+            worker,
+            telemetry,
+            extension_version=_extract_extension_version(body, telemetry),
+            machine_id=mid,
+            machine_name=mname,
+        )
         if normalized is not None:
             with admin_session._lock, self._lock:
                 if not _current_worker(worker, _rows()):
@@ -907,6 +1213,15 @@ class _Broker:
                 previous = entry.get("state")
                 if previous is None or normalized["observed_at"] > previous["observed_at"]:
                     entry["state"], entry["state_received_at"] = normalized, time.time()
+            if "account" not in body:
+                _maybe_alert_sign_in(
+                    worker["worker_id"],
+                    worker_id=worker["worker_id"],
+                    provider=None,
+                    account_id=None,
+                    sign_in=normalized.get("sign_in"),
+                    attention=bool(normalized.get("attention")),
+                )
         if inventory is not None:
             with admin_session._lock, self._lock:
                 if not _current_worker(worker, _rows()):
@@ -945,6 +1260,16 @@ class _Broker:
                 entry["account"] = observation
             if previous_state is None or observation["observed_at"] > previous_state["observed_at"]:
                 entry["state"], entry["state_received_at"] = observation, now
+        _maybe_alert_sign_in(
+            f"{observation['provider']}:{observation['account_id']}",
+            worker_id=worker["worker_id"],
+            provider=observation.get("provider"),
+            account_id=observation.get("account_id"),
+            sign_in=observation.get("sign_in"),
+            attention=bool(observation.get("attention")),
+        )
+        if observation.get("provider"):
+            _check_free_tier_exhausted(str(observation["provider"]))
 
     def _free_worker_ready(self, rows: dict[str, dict], *, job: WorkerJob, provider: str,
                            now: float, exclude_worker_id: str,
@@ -973,6 +1298,8 @@ class _Broker:
             other_state = other_entry.get("state", other_account)
             other_rev = other_row.get("control_revision")
             if other_rev is not None and other_state.get("control_revision") != other_rev:
+                continue
+            if _breaker_is_open(other_id, now=now):
                 continue
             if (other_state.get("connection") != "connected"
                     or other_state.get("sign_in") != "signed_in"
@@ -1024,11 +1351,13 @@ class _Broker:
                     raise ValueError("WORKER_BUSY: this worker already has an active job; report progress or its result")
             if rows[worker["_token_id"]].get("dispatch_enabled") is not True:
                 return None
+            now = time.time()
+            if _breaker_is_open(worker["worker_id"], now=now):
+                return None
             worker_tier = rows[worker["_token_id"]].get("billing_tier") or "free"
             account = entry.get("account")
             if not account:
                 return None
-            now = time.time()
             state = entry.get("state", account)
             revision = rows[worker["_token_id"]].get("control_revision")
             if revision is not None and state.get("control_revision") != revision:
@@ -1139,7 +1468,14 @@ broker = _Broker()
 
 
 def reset_for_tests() -> None:
+    from . import fleet_alerts
+
     broker.reset()
+    with _state_lock:
+        _sign_in_alert_state.clear()
+        _machine_online_state.clear()
+        _free_tier_exhausted_state.clear()
+    fleet_alerts.reset_for_tests()
 
 
 def reported_models(provider_id: str) -> list[dict] | None:
@@ -1324,6 +1660,11 @@ def manager_view(worker_ids: list[str]) -> dict:
         accounts.append({**{key: value for key, value in observed.items() if key != "bindings"},
                          "workers": sorted(scope.intersection(observed["workers"]))})
     workers = []
+    breakers = _all_breakers(now=now)
+    try:
+        stored_machines = runtime.store.extension_worker_machines_all()
+    except Exception:  # noqa: BLE001
+        stored_machines = {}
     with admin_session._lock, broker._lock:
         rows = _rows()
         for worker_id in sorted(scope):
@@ -1350,8 +1691,14 @@ def manager_view(worker_ids: list[str]) -> dict:
             held = sorted(j.job_id for j in mine if _job_counts_as_held(j))
             durable_busy = runtime.store.extension_account_worker_busy(worker_id)
             observed_account = entry.get("account") if current_entry else None
+            meta = stored_machines.get(worker_id) or {}
+            machine_id = (entry.get("machine_id") if current_entry else None) or (row.get("machine_id") if row else None) or meta.get("machine_id")
+            machine_name = (entry.get("machine_name") if current_entry else None) or (row.get("machine_name") if row else None) or meta.get("machine_name")
             workers.append({"worker_id": worker_id, "kind": row.get("kind") if row else None,
                             "has_live_token": row is not None, "control": control,
+                            "machine_id": machine_id,
+                            "machine_name": machine_name,
+                            "circuit_breaker": breakers.get(worker_id, _default_breaker()),
                             "connectionState": _connection_state(
                                 has_live_token=row is not None, state=state, received_at=received,
                                 control=control, active=active, held=bool(held),
@@ -1551,12 +1898,21 @@ async def workers_fail(job_id: str, request: Request,
     ambiguous = body.get("ambiguous") is not False
     error = str(body.get("error") or "the worker reported a failure")[:500]
     quota_limit = body.get("limit") is True or bool(_QUOTA_ERROR_RE.search(error))
+    cancelled = _is_cancelled_failure(body, error, worker["worker_id"], job_id)
     if not ambiguous and quota_limit:
         outcome = broker.fail_and_requeue_on_limit(worker, job_id, error)
         if outcome == "requeued":
             return {"ok": True, "requeued": True}
     else:
-        outcome = broker.answer(worker, job_id, state="failed", error=error, ambiguous=ambiguous)
+        outcome = broker.answer(
+            worker,
+            job_id,
+            state="failed",
+            error=error,
+            ambiguous=ambiguous,
+            quota_limit=quota_limit,
+            cancelled=cancelled,
+        )
     if outcome == "missing":
         return _refusal(404, "JOB_NOT_FOUND", "no job of this worker has that id")
     if outcome == "taken":
@@ -1567,6 +1923,13 @@ async def workers_fail(job_id: str, request: Request,
     if row is None:
         return _refusal(404, "JOB_NOT_FOUND", "no job of this worker has that id")
     if ambiguous:
+        _record_worker_job_outcome(
+            worker["worker_id"],
+            succeeded=False,
+            error=error,
+            quota_limit=quota_limit,
+            cancelled=cancelled,
+        )
         return {"ok": True, "held": True}   # still unknown: the hold stays, never replayed
     # The answer the hold was waiting for: nothing was charged. `JobStore.fail` settles a hold
     # and leaves any other verdict (a success, a cancel, a closed hold) as it was.
@@ -1574,6 +1937,13 @@ async def workers_fail(job_id: str, request: Request,
 
     runtime.store.fail(row["id"], code="PROVIDER_FAILED", detail=error, retryable=False)
     _settle_account(worker["worker_id"], worker["_token_id"], job_id, "failed")
+    _record_worker_job_outcome(
+        worker["worker_id"],
+        succeeded=False,
+        error=error,
+        quota_limit=quota_limit,
+        cancelled=cancelled,
+    )
     held = broker.get(job_id)
     if held is not None:
         broker.forget(held)
@@ -1638,6 +2008,7 @@ async def workers_result(job_id: str, mediaType: str = Form(default=""),
     except BackendError as exc:   # the same artifact check a live result meets
         return _refusal(422, "RESULT_INVALID", str(exc))
     _settle_account(worker["worker_id"], worker["_token_id"], job_id, "succeeded")
+    _record_worker_job_outcome(worker["worker_id"], succeeded=True)
     held = broker.get(job_id)
     if held is not None:
         broker.forget(held)
@@ -1672,6 +2043,8 @@ def _worker_preflight(entry: dict) -> str:
     """Single concise readiness phrase for admin/Relay surfaces."""
     if not entry.get("has_live_token"):
         return "Unpaired"
+    if (entry.get("circuit_breaker") or {}).get("open"):
+        return "Circuit breaker open"
     if entry.get("last_seen_at") is None:
         return "Needs token"
     if not entry.get("online"):
@@ -1738,12 +2111,134 @@ def _fleet_audit(workers: list[dict[str, Any]], accounts: list[dict[str, Any]]) 
             or (w.get("state") or {}).get("connection") in ("disconnected", "offline")
         )
     ]
+    open_breakers = [
+        {
+            "worker_id": str(w["worker_id"]),
+            "consecutive_failures": int((w.get("circuit_breaker") or {}).get("consecutive_failures") or 0),
+            "open_until": (w.get("circuit_breaker") or {}).get("open_until"),
+            "last_error": (w.get("circuit_breaker") or {}).get("last_error"),
+        }
+        for w in workers
+        if (w.get("circuit_breaker") or {}).get("open")
+    ]
     return latest_version, {
         "latest_extension_version": latest_version,
         "sign_in_attention": sign_in_attention,
         "outdated_workers": outdated_workers,
         "offline_or_no_tab_workers": offline_or_no_tab_workers,
+        "open_breakers": open_breakers,
     }
+
+
+def _machines_summary(workers: list[dict[str, Any]], accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    sign_in_workers: set[str] = set()
+    for acct in accounts:
+        if acct.get("sign_in") != "signed_in" or acct.get("attention") is True:
+            for wid in acct.get("workers") or []:
+                sign_in_workers.add(str(wid))
+    grouped: dict[str, dict[str, Any]] = {}
+    for w in workers:
+        mid = _clean_machine_field(w.get("machine_id"))
+        if mid is None:
+            continue
+        mname = _clean_machine_field(w.get("machine_name"))
+        bucket = grouped.setdefault(mid, {
+            "machine_id": mid,
+            "machine_name": mname or mid,
+            "online": 0,
+            "total": 0,
+            "busy": 0,
+            "sign_in_needed": 0,
+            "outdated": 0,
+            "breaker_open": 0,
+        })
+        if mname and bucket["machine_name"] == mid:
+            bucket["machine_name"] = mname
+        bucket["total"] += 1
+        if w.get("online"):
+            bucket["online"] += 1
+        if w.get("current_job") or w.get("connectionState") == "working":
+            bucket["busy"] += 1
+        state = w.get("state") or {}
+        if (
+            str(w.get("worker_id")) in sign_in_workers
+            or (state.get("sign_in") not in (None, "signed_in"))
+            or state.get("attention") is True
+        ):
+            bucket["sign_in_needed"] += 1
+        if w.get("outdated_extension"):
+            bucket["outdated"] += 1
+        if (w.get("circuit_breaker") or {}).get("open"):
+            bucket["breaker_open"] += 1
+    return sorted(grouped.values(), key=lambda m: (str(m["machine_name"]).lower(), str(m["machine_id"])))
+
+
+def check_machine_offline_transitions(machines: list[dict[str, Any]]) -> None:
+    """Emit `machine_offline` alert when a machine transitions from online to all-offline."""
+    from . import fleet_alerts
+
+    for m in machines:
+        mid = m.get("machine_id")
+        if not mid or int(m.get("total") or 0) <= 0:
+            continue
+        is_online = int(m.get("online") or 0) > 0
+        with _state_lock:
+            prev = _machine_online_state.get(mid)
+            if is_online:
+                _machine_online_state[mid] = True
+                continue
+            if prev is not True:
+                continue
+            _machine_online_state[mid] = False
+        mname = m.get("machine_name") or mid
+        fleet_alerts.notify_transition(
+            "machine_offline",
+            str(mid),
+            f"Machine offline: {mname}",
+            f"All {m['total']} worker(s) on {mname} ({mid}) stopped checking in.",
+            details=m,
+        )
+
+
+def check_fleet_transitions() -> None:
+    """Periodic hook (called by notifier tick) to detect machine offline transitions."""
+    if not enabled():
+        return
+    try:
+        from . import runtime
+
+        cutoff = time.time() - online_seconds()
+        stored_machines = runtime.store.extension_worker_machines_all()
+        with admin_session._lock, broker._lock:
+            rows = _rows()
+            workers: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for row in sorted(rows.values(), key=lambda r: r.get("created_at") or 0):
+                if row.get("kind") == "manager" or row.get("revoked_at"):
+                    continue
+                wid = str(row.get("worker_id") or "")
+                if not wid or wid in seen_ids:
+                    continue
+                seen_ids.add(wid)
+                entry = broker.workers.get(wid) or {}
+                meta = stored_machines.get(wid) or {}
+                mid = entry.get("machine_id") or row.get("machine_id") or meta.get("machine_id")
+                mname = entry.get("machine_name") or row.get("machine_name") or meta.get("machine_name")
+                last_seen = entry.get("seen_at") if _current_worker(entry, rows) else None
+                workers.append({
+                    "worker_id": wid,
+                    "machine_id": mid,
+                    "machine_name": mname,
+                    "online": (last_seen or 0) >= cutoff,
+                    "current_job": None,
+                    "state": entry.get("state"),
+                    "outdated_extension": False,
+                    "circuit_breaker": _default_breaker(),
+                })
+        machines = _machines_summary(workers, [])
+        check_machine_offline_transitions(machines)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _verify_pairing_request(request: Request, authorization: str | None) -> JSONResponse | None:
@@ -1772,12 +2267,18 @@ def _admin_routes() -> None:
         if not enabled():
             # Switched off is a state, not a missing route: the console shows the same explanation
             # without a failed request in its network log.
-            return {"enabled": False, "workers": [], "accounts": []}
-        from . import runtime
+            return {"enabled": False, "workers": [], "accounts": [], "machines": []}
+        from . import pairing, runtime
 
-        cutoff = time.time() - online_seconds()
+        now = time.time()
+        cutoff = now - online_seconds()
         rows = _rows()
         _purge_stranded(rows)
+        breakers = _all_breakers(now=now)
+        try:
+            stored_machines = runtime.store.extension_worker_machines_all()
+        except Exception:  # noqa: BLE001
+            stored_machines = {}
         # The token is readable again by the owner's call (2026-12-03), and only to a caller on this
         # Mac — the loopback console inside the app. A remote admin gets the row without it.
         local = request_is_loopback(request)
@@ -1794,6 +2295,10 @@ def _admin_routes() -> None:
             entry["kind"] = row.get("kind")
             entry["billing_tier"] = row.get("billing_tier") or "free"
             entry["extension_version"] = row.get("extension_version")
+            if row.get("machine_id") is not None:
+                entry["machine_id"] = row.get("machine_id")
+            if row.get("machine_name") is not None:
+                entry["machine_name"] = row.get("machine_name")
             if local and row.get("token"):
                 entry["token"] = row.get("token")   # newest token row wins, same as the dates
         for worker_id, seen in list(broker.workers.items()):
@@ -1802,37 +2307,59 @@ def _admin_routes() -> None:
             entry.update(last_seen_at=seen.get("seen_at"), credits=seen.get("credits"))
             if seen.get("extension_version") is not None:
                 entry["extension_version"] = seen.get("extension_version")
+            if seen.get("machine_id") is not None:
+                entry["machine_id"] = seen.get("machine_id")
+            if seen.get("machine_name") is not None:
+                entry["machine_name"] = seen.get("machine_name")
         for entry in known.values():
+            wid = str(entry["worker_id"])
+            meta = stored_machines.get(wid) or {}
             entry.setdefault("last_seen_at", None)
             entry.setdefault("credits", None)   # not reported yet: unknown, never 0
             entry.setdefault("extension_version", None)
             entry.setdefault("billing_tier", "free")
+            if not entry.get("machine_id") and meta.get("machine_id"):
+                entry["machine_id"] = meta.get("machine_id")
+            if not entry.get("machine_name") and meta.get("machine_name"):
+                entry["machine_name"] = meta.get("machine_name")
+            entry.setdefault("machine_id", None)
+            entry.setdefault("machine_name", None)
+            entry["circuit_breaker"] = breakers.get(wid, _default_breaker())
             entry["online"] = (entry["last_seen_at"] or 0) >= cutoff
             entry["queue_depth"] = broker.depth(entry.get("kind") or "")
             entry.setdefault("created_at", None)
             entry.setdefault("revoked_at", None)
-            entry["current_job"], entry["held_jobs"] = broker.jobs_of(str(entry["worker_id"]))
+            entry["current_job"], entry["held_jobs"] = broker.jobs_of(wid)
             if entry["kind"] in ("audio", "all"):
-                entry["audio_inventory"] = broker.inventory_status(str(entry["worker_id"]))
+                entry["audio_inventory"] = broker.inventory_status(wid)
                 if entry["kind"] == "audio":
                     entry["audio_admission_ready"] = False
                     entry["audio_admission_reason"] = "Discovery does not establish compatible model/voice pairs or required provider limits"
             if entry["kind"] in _INVENTORY_KINDS | {"all"}:
                 # What this worker reported as its live Flow listing; the catalogue is built from it.
-                entry["inventory"] = broker.model_inventory_status(str(entry["worker_id"]))
+                entry["inventory"] = broker.model_inventory_status(wid)
         view = manager_view(list(known))
         controls = {entry["worker_id"]: entry for entry in view["workers"]}
         merged_workers = []
         for entry in sorted(known.values(), key=lambda e: str(e["worker_id"])):
             merged = {**entry, **controls.get(entry["worker_id"], {})}
+            if not merged.get("machine_id") and entry.get("machine_id"):
+                merged["machine_id"] = entry["machine_id"]
+            if not merged.get("machine_name") and entry.get("machine_name"):
+                merged["machine_name"] = entry["machine_name"]
             merged["preflight"] = _worker_preflight(merged)
             merged_workers.append(merged)
         latest_version, fleet_audit = _fleet_audit(merged_workers, view["accounts"])
+        machines = _machines_summary(merged_workers, view["accounts"])
+        check_machine_offline_transitions(machines)
         return {"enabled": True, "lease_seconds": lease_seconds(),
                 "online_seconds": online_seconds(), "max_result_bytes": MAX_RESULT_BYTES,
                 "settings": {"auto_enable_spending": runtime.store.extension_auto_enable_spending()},
+                "alerts": runtime.store.extension_fleet_alert_settings(),
+                "fleet_join": pairing.fleet_join_status() if local else None,
                 "latest_extension_version": latest_version,
                 "fleet_audit": fleet_audit,
+                "machines": machines,
                 "accounts": view["accounts"],
                 "workers": merged_workers}
 
@@ -1993,6 +2520,175 @@ def _admin_routes() -> None:
         except ValueError as exc:
             return _refusal(422, "MANAGER_INVALID", str(exc))
         return {"ok": True, "name": name, "worker_ids": sorted(set(worker_ids)), "token": token}
+
+    @router.get("/admin/api/extension-workers/fleet-join", dependencies=[Depends(require_local_app)])
+    def extension_workers_fleet_join_status():
+        if not enabled():
+            return _NOT_FOUND
+        from . import pairing
+
+        return pairing.fleet_join_status()
+
+    @router.post("/admin/api/extension-workers/fleet-join", dependencies=[Depends(require_local_app)])
+    async def extension_workers_fleet_join_mint(request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        from . import pairing
+
+        body = await _json(request)
+        ttl_hours = body.get("ttl_hours", pairing.DEFAULT_FLEET_JOIN_TTL_HOURS)
+        url_override = body.get("url")
+        if url_override is not None and not isinstance(url_override, str):
+            return _refusal(422, "FLEET_JOIN_INVALID", "url must be a string")
+        try:
+            return pairing.mint_fleet_join(ttl_hours=ttl_hours, url=url_override)
+        except ValueError as exc:
+            return _refusal(422, "FLEET_JOIN_INVALID", str(exc))
+
+    @router.delete("/admin/api/extension-workers/fleet-join", dependencies=[Depends(require_local_app)])
+    def extension_workers_fleet_join_revoke():
+        if not enabled():
+            return _NOT_FOUND
+        from . import pairing
+
+        return {"ok": True, "revoked": pairing.revoke_fleet_join()}
+
+    @router.post("/admin/api/extension-workers/fleet-enroll")
+    async def extension_workers_fleet_enroll(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ):
+        """Remote-accessible multi-Mac fleet enrollment authenticated by a `gwe_...` join token."""
+        if not enabled():
+            return _NOT_FOUND
+        from . import pairing
+        from .admin import guest_identity
+
+        if guest_identity(request) is not None:
+            return _refusal(403, "GUEST_NOT_ALLOWED", "A guest account may only use the Create page.")
+        if not pairing.verify_fleet_join(authorization):
+            return _refusal(401, "FLEET_JOIN_REFUSED", "The fleet join code is missing, invalid, expired, or revoked.")
+        body = await _json(request)
+        machine_id = _clean_machine_field(body.get("machine_id"))
+        if not machine_id:
+            return _refusal(422, "FLEET_ENROLL_INVALID", "machine_id is required")
+        machine_name = _clean_machine_field(body.get("machine_name")) or machine_id
+        workers_req = body.get("workers")
+        if not isinstance(workers_req, list) or not workers_req or len(workers_req) > 128:
+            return _refusal(422, "FLEET_ENROLL_INVALID", "workers must be a non-empty list (at most 128)")
+        if "dispatch_enabled" in body and body["dispatch_enabled"] is not None:
+            if type(body["dispatch_enabled"]) is not bool:
+                return _refusal(422, "FLEET_ENROLL_INVALID", "dispatch_enabled must be an explicit boolean")
+            dispatch_enabled = body["dispatch_enabled"]
+        else:
+            dispatch_enabled = True
+
+        parsed_workers: list[tuple[str, str]] = []
+        seen_ids: set[str] = set()
+        for item in workers_req:
+            if not isinstance(item, dict):
+                return _refusal(422, "FLEET_ENROLL_INVALID", "each worker entry must be an object")
+            wid = str(item.get("worker_id") or "").strip()
+            kind = str(item.get("kind") or "all").strip()
+            if not wid or len(wid) > 120 or kind not in KINDS:
+                return _refusal(422, "FLEET_ENROLL_INVALID", "each worker needs a valid worker_id and kind")
+            if wid in seen_ids:
+                return _refusal(422, "FLEET_ENROLL_INVALID", f"duplicate worker_id: {wid}")
+            seen_ids.add(wid)
+            parsed_workers.append((wid, kind))
+
+        manager_name = f"relay-{machine_id}"
+        if len(manager_name) > 120:
+            manager_name = manager_name[:120]
+        if manager_name in seen_ids:
+            return _refusal(422, "FLEET_ENROLL_INVALID", "worker_id cannot collide with manager identity")
+        existing_rows = _rows()
+        for row in existing_rows.values():
+            if row.get("worker_id") in seen_ids and row.get("kind") == "manager":
+                return _refusal(422, "FLEET_ENROLL_INVALID", "manager and execution-worker identities must be distinct")
+
+        if not pairing.record_fleet_join_use(authorization):
+            return _refusal(401, "FLEET_JOIN_REFUSED", "The fleet join code is missing, invalid, expired, or revoked.")
+
+        enrolled: list[dict[str, str]] = []
+        worker_ids: list[str] = []
+        try:
+            for wid, kind in parsed_workers:
+                tok = mint(
+                    wid,
+                    kind,
+                    dispatch_enabled=dispatch_enabled,
+                    machine_id=machine_id,
+                    machine_name=machine_name,
+                )
+                enrolled.append({"worker_id": wid, "kind": kind, "token": tok})
+                worker_ids.append(wid)
+            manager_token = mint(manager_name, "manager", worker_ids=worker_ids, replace_existing=True)
+        except ValueError as exc:
+            return _refusal(422, "FLEET_ENROLL_INVALID", str(exc))
+
+        return {
+            "ok": True,
+            "machine_id": machine_id,
+            "machine_name": machine_name,
+            "manager_token": manager_token,
+            "workers": enrolled,
+        }
+
+    @router.put("/admin/api/extension-workers/alerts", dependencies=[Depends(require_local_app)])
+    async def extension_workers_alerts_update(request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        from . import runtime
+        from .store import ExtensionAccountRefused
+
+        body = await _json(request)
+        kwargs: dict[str, Any] = {}
+        if "enabled" in body:
+            kwargs["enabled"] = body["enabled"]
+        if "webhook_url" in body:
+            kwargs["webhook_url"] = body["webhook_url"]
+        if "cooldown_sec" in body:
+            kwargs["cooldown_sec"] = body["cooldown_sec"]
+        try:
+            updated = runtime.store.set_extension_fleet_alert_settings(**kwargs)
+        except ExtensionAccountRefused as exc:
+            return _refusal(422, exc.code, str(exc))
+        return {"ok": True, "alerts": updated}
+
+    @router.post("/admin/api/extension-workers/alerts/test", dependencies=[Depends(require_local_app)])
+    async def extension_workers_alerts_test(request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        from . import fleet_alerts
+
+        body = await _json(request)
+        url_arg = body.get("webhook_url")
+        if url_arg is not None and not isinstance(url_arg, str):
+            return _refusal(422, "ALERTS_INVALID", "webhook_url must be a string")
+        cleaned = url_arg.strip() if isinstance(url_arg, str) and url_arg.strip() else None
+        try:
+            result = fleet_alerts.send_test(cleaned)
+        except ValueError as exc:
+            return _refusal(422, "ALERTS_INVALID", str(exc))
+        except Exception as exc:  # noqa: BLE001 - external webhook error
+            return _refusal(502, "ALERTS_TEST_FAILED", f"Webhook delivery failed: {exc}")
+        return result
+
+    @router.post("/admin/api/extension-workers/{worker_id}/reset-breaker",
+                 dependencies=[Depends(require_local_app)])
+    def extension_workers_reset_breaker(worker_id: str):
+        if not enabled():
+            return _NOT_FOUND
+        from . import runtime
+
+        known_ids = {r.get("worker_id") for r in _rows().values() if r.get("kind") in KINDS}
+        known_ids.update(broker.workers.keys())
+        known_ids.update(_all_breakers().keys())
+        if worker_id not in known_ids:
+            return _refusal(404, "WORKER_NOT_FOUND", "unknown worker id")
+        cb = runtime.store.extension_worker_reset_breaker(worker_id)
+        return {"ok": True, "worker_id": worker_id, "circuit_breaker": cb}
 
     @router.put("/admin/api/extension-workers/{worker_id}/dispatch",
                 dependencies=[Depends(require_local_app)])

@@ -454,6 +454,22 @@ CREATE TABLE IF NOT EXISTS extension_worker_settings (
     value_json  TEXT NOT NULL,
     updated_at  REAL NOT NULL
 );
+-- Per-worker consecutive-failure circuit breaker state (survives Gateway restarts).
+CREATE TABLE IF NOT EXISTS extension_worker_breakers (
+    worker_id            TEXT PRIMARY KEY,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    trip_count           INTEGER NOT NULL DEFAULT 0,
+    open_until           REAL,
+    last_error           TEXT,
+    updated_at           REAL NOT NULL
+);
+-- Per-worker machine grouping metadata (populated by fleet-enroll and telemetry).
+CREATE TABLE IF NOT EXISTS extension_worker_metadata (
+    worker_id    TEXT PRIMARY KEY,
+    machine_id   TEXT,
+    machine_name TEXT,
+    updated_at   REAL NOT NULL
+);
 """
 REVIEW_LOCATOR_FIELDS = ("provider_id", "batch_id", "item_index", "receipt_sha256", "pcm_bytes",
                          "pcm_sha256")
@@ -1571,14 +1587,253 @@ class JobStore:
             raise ExtensionAccountRefused("ACCOUNT_INVALID", "auto_enable_spending must be true or false")
         now = time.time()
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO extension_worker_settings (key, value_json, updated_at) "
-                "VALUES ('extension_auto_enable_spending', ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-                (json.dumps(enabled), now),
-            )
+            self._set_worker_setting_locked("extension_auto_enable_spending", enabled, now)
             self._conn.commit()
         return enabled
+
+    def _get_worker_setting_locked(self, key: str, default: Any = None) -> Any:
+        row = self._conn.execute(
+            "SELECT value_json FROM extension_worker_settings WHERE key = ?",
+            (key,),
+        ).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except (TypeError, ValueError):
+            return default
+
+    def _set_worker_setting_locked(self, key: str, value: Any, now: float) -> None:
+        self._conn.execute(
+            "INSERT INTO extension_worker_settings (key, value_json, updated_at) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            (key, json.dumps(value), now),
+        )
+
+    def extension_fleet_alert_settings(self) -> dict[str, Any]:
+        """Return persisted push alert webhook settings for extension workers."""
+        with self._lock:
+            enabled = self._get_worker_setting_locked("fleet_alerts_enabled", False)
+            webhook_url = self._get_worker_setting_locked("fleet_alert_webhook_url", "")
+            cooldown_sec = self._get_worker_setting_locked("fleet_alert_cooldown_sec", 1800)
+        return {
+            "enabled": enabled if type(enabled) is bool else False,
+            "webhook_url": str(webhook_url) if isinstance(webhook_url, str) else "",
+            "cooldown_sec": int(cooldown_sec) if (type(cooldown_sec) is int and cooldown_sec >= 0) else 1800,
+        }
+
+    def set_extension_fleet_alert_settings(
+        self,
+        *,
+        enabled: bool | None = None,
+        webhook_url: str | None = None,
+        cooldown_sec: int | None = None,
+    ) -> dict[str, Any]:
+        """Validate and persist push alert webhook settings in extension_worker_settings."""
+        from . import fleet_alerts
+
+        with self._lock:
+            current_enabled = self._get_worker_setting_locked("fleet_alerts_enabled", False)
+            current_url = self._get_worker_setting_locked("fleet_alert_webhook_url", "")
+            current_cooldown = self._get_worker_setting_locked("fleet_alert_cooldown_sec", 1800)
+
+            next_enabled = current_enabled if type(current_enabled) is bool else False
+            if enabled is not None:
+                if type(enabled) is not bool:
+                    raise ExtensionAccountRefused("ALERTS_INVALID", "enabled must be an explicit boolean")
+                next_enabled = enabled
+
+            next_url = str(current_url) if isinstance(current_url, str) else ""
+            if webhook_url is not None:
+                if not isinstance(webhook_url, str):
+                    raise ExtensionAccountRefused("ALERTS_INVALID", "webhook_url must be a string")
+                try:
+                    next_url = fleet_alerts.validate_webhook_url(webhook_url)
+                except ValueError as exc:
+                    raise ExtensionAccountRefused("ALERTS_INVALID", str(exc)) from None
+
+            next_cooldown = int(current_cooldown) if (type(current_cooldown) is int and current_cooldown >= 0) else 1800
+            if cooldown_sec is not None:
+                if type(cooldown_sec) is not int or cooldown_sec < 0 or cooldown_sec > 86400:
+                    raise ExtensionAccountRefused("ALERTS_INVALID", "cooldown_sec must be an integer between 0 and 86400")
+                next_cooldown = cooldown_sec
+
+            if next_enabled and not next_url:
+                raise ExtensionAccountRefused("ALERTS_INVALID", "Configure a webhook URL before enabling fleet alerts")
+
+            now = time.time()
+            self._set_worker_setting_locked("fleet_alerts_enabled", next_enabled, now)
+            self._set_worker_setting_locked("fleet_alert_webhook_url", next_url, now)
+            self._set_worker_setting_locked("fleet_alert_cooldown_sec", next_cooldown, now)
+            self._conn.commit()
+        return {
+            "enabled": next_enabled,
+            "webhook_url": next_url,
+            "cooldown_sec": next_cooldown,
+        }
+
+    @staticmethod
+    def _breaker_dict(row: Any, *, now: float) -> dict[str, Any]:
+        if row is None:
+            return {
+                "open": False,
+                "consecutive_failures": 0,
+                "open_until": None,
+                "last_error": None,
+            }
+        open_until = row["open_until"]
+        is_open = bool(open_until is not None and now < float(open_until))
+        return {
+            "open": is_open,
+            "consecutive_failures": int(row["consecutive_failures"] or 0),
+            "open_until": float(open_until) if open_until is not None else None,
+            "last_error": row["last_error"],
+        }
+
+    def extension_worker_breaker_get(self, worker_id: str, *, now: float | None = None) -> dict[str, Any]:
+        wid = self._acc_text("worker_id", worker_id, limit=120, required=True)
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM extension_worker_breakers WHERE worker_id = ?",
+                (wid,),
+            ).fetchone()
+            return self._breaker_dict(row, now=ts)
+
+    def extension_worker_breakers_all(self, *, now: float | None = None) -> dict[str, dict[str, Any]]:
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM extension_worker_breakers").fetchall()
+            return {row["worker_id"]: self._breaker_dict(row, now=ts) for row in rows}
+
+    def extension_worker_record_success(self, worker_id: str, *, now: float | None = None) -> dict[str, Any]:
+        wid = self._acc_text("worker_id", worker_id, limit=120, required=True)
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO extension_worker_breakers "
+                "(worker_id, consecutive_failures, trip_count, open_until, last_error, updated_at) "
+                "VALUES (?, 0, 0, NULL, NULL, ?) "
+                "ON CONFLICT(worker_id) DO UPDATE SET "
+                "consecutive_failures = 0, trip_count = 0, open_until = NULL, "
+                "last_error = NULL, updated_at = excluded.updated_at",
+                (wid, ts),
+            )
+            self._conn.commit()
+        return {
+            "open": False,
+            "consecutive_failures": 0,
+            "open_until": None,
+            "last_error": None,
+        }
+
+    def extension_worker_record_failure(
+        self,
+        worker_id: str,
+        error: str,
+        *,
+        threshold: int = 5,
+        base_cooldown: float = 900.0,
+        max_cooldown: float = 3600.0,
+        now: float | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Increment consecutive failures and open the breaker with exponential backoff at threshold."""
+        wid = self._acc_text("worker_id", worker_id, limit=120, required=True)
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        clean_err = str(error or "job failed").strip()[:500] or "job failed"
+        just_opened = False
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM extension_worker_breakers WHERE worker_id = ?",
+                (wid,),
+            ).fetchone()
+            failures = (int(existing["consecutive_failures"] or 0) if existing else 0) + 1
+            trip_count = int(existing["trip_count"] or 0) if existing else 0
+            open_until = existing["open_until"] if existing else None
+            if failures >= threshold:
+                if open_until is None or ts >= float(open_until):
+                    trip_count += 1
+                    cooldown = min(float(max_cooldown), float(base_cooldown) * (2 ** max(0, trip_count - 1)))
+                    open_until = ts + cooldown
+                    just_opened = True
+            self._conn.execute(
+                "INSERT INTO extension_worker_breakers "
+                "(worker_id, consecutive_failures, trip_count, open_until, last_error, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(worker_id) DO UPDATE SET "
+                "consecutive_failures = excluded.consecutive_failures, "
+                "trip_count = excluded.trip_count, "
+                "open_until = excluded.open_until, "
+                "last_error = excluded.last_error, "
+                "updated_at = excluded.updated_at",
+                (wid, failures, trip_count, open_until, clean_err, ts),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM extension_worker_breakers WHERE worker_id = ?",
+                (wid,),
+            ).fetchone()
+            self._conn.commit()
+            return self._breaker_dict(row, now=ts), just_opened
+
+    def extension_worker_reset_breaker(self, worker_id: str, *, now: float | None = None) -> dict[str, Any]:
+        return self.extension_worker_record_success(worker_id, now=now)
+
+    def extension_worker_delete_breaker(self, worker_id: str) -> None:
+        wid = str(worker_id or "").strip()
+        if not wid:
+            return
+        with self._lock:
+            self._conn.execute("DELETE FROM extension_worker_breakers WHERE worker_id = ?", (wid,))
+            self._conn.commit()
+
+    def extension_worker_set_machine(
+        self,
+        worker_id: str,
+        machine_id: str | None,
+        machine_name: str | None = None,
+        *,
+        now: float | None = None,
+    ) -> None:
+        wid = self._acc_text("worker_id", worker_id, limit=120, required=True)
+        mid = str(machine_id).strip()[:120] if isinstance(machine_id, str) and machine_id.strip() else None
+        mname = str(machine_name).strip()[:120] if isinstance(machine_name, str) and machine_name.strip() else None
+        if mid is None and mname is None:
+            return
+        ts = self._acc_seconds("now", time.time() if now is None else now)
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT machine_id, machine_name FROM extension_worker_metadata WHERE worker_id = ?",
+                (wid,),
+            ).fetchone()
+            next_mid = mid if mid is not None else (existing["machine_id"] if existing else None)
+            next_mname = mname if mname is not None else (existing["machine_name"] if existing else None)
+            self._conn.execute(
+                "INSERT INTO extension_worker_metadata (worker_id, machine_id, machine_name, updated_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(worker_id) DO UPDATE SET "
+                "machine_id = excluded.machine_id, "
+                "machine_name = excluded.machine_name, "
+                "updated_at = excluded.updated_at",
+                (wid, next_mid, next_mname, ts),
+            )
+            self._conn.commit()
+
+    def extension_worker_machines_all(self) -> dict[str, dict[str, str | None]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT worker_id, machine_id, machine_name FROM extension_worker_metadata").fetchall()
+            return {
+                row["worker_id"]: {"machine_id": row["machine_id"], "machine_name": row["machine_name"]}
+                for row in rows
+            }
+
+    def extension_worker_delete_metadata(self, worker_id: str) -> None:
+        wid = str(worker_id or "").strip()
+        if not wid:
+            return
+        with self._lock:
+            self._conn.execute("DELETE FROM extension_worker_metadata WHERE worker_id = ?", (wid,))
+            self._conn.commit()
 
     def extension_account_observe(self, worker_id: str, token_id: str, account: dict[str, Any],
                                   *, now: float) -> dict[str, Any]:

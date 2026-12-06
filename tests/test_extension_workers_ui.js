@@ -565,3 +565,127 @@ test('Upgrade #5: Fleet Attention & Version Audit banner surfaces sign-in, outda
   assert.match(auditHtml, /w-offline \(offline\)/);
   assert.match(nodes['ew-workers'].innerHTML, /outdated v0\.9\.10/);
 });
+
+test('Upgrade #1 (Fleet Join Code): generates, shows masked join_code/token, and revokes', async () => {
+  const { context, nodes, calls } = page({
+    answers: [
+      { enabled: true, workers: [], accounts: [], fleet_join: { active: false, suggested_url: 'http://100.64.0.9:8787', uses: 0 } },
+      { ok: true, token: 'gwe_secret123', join_code: 'eyJ1cmwiOiJodHRwOi8vMTAwLjY0LjAuOTo4Nzg3IiwidG9rZW4iOiJnd2Vfc2VjcmV0MTIzIn0', url: 'http://100.64.0.9:8787', expires_at: Date.now() / 1000 + 3600 },
+      { enabled: true, workers: [], accounts: [], fleet_join: { active: true, url: 'http://100.64.0.9:8787', uses: 0, expires_at: Date.now() / 1000 + 3600 } },
+      { ok: true, revoked: true },
+      { enabled: true, workers: [], accounts: [], fleet_join: { active: false, suggested_url: 'http://100.64.0.9:8787', uses: 0 } },
+    ],
+  });
+  nodes['ew-fleet-join'] = el();
+  nodes['ew-join-url'] = el('http://100.64.0.9:8787');
+  nodes['ew-join-ttl'] = el('24');
+
+  await context.loadExtensionWorkers();
+  assert.equal(nodes['ew-fleet-join'].hidden, false);
+  assert.match(nodes['ew-fleet-join'].innerHTML, /Remote Fleet Join Code/);
+  assert.match(nodes['ew-fleet-join'].innerHTML, /Generate join code/);
+
+  await context.ewGenerateFleetJoin(el());
+  assert.deepEqual(calls[1], ['/extension-workers/fleet-join', 'POST', JSON.stringify({ ttl_hours: 24, url: 'http://100.64.0.9:8787' })]);
+  assert.match(nodes['ew-fleet-join'].innerHTML, /id="ew-join-code-value" type="password"/);
+  assert.match(nodes['ew-fleet-join'].innerHTML, /gwe_secret123/);
+  assert.match(nodes['ew-fleet-join'].innerHTML, /Revoke/);
+
+  await context.ewRevokeFleetJoin(el());
+  assert.deepEqual(calls[3], ['/extension-workers/fleet-join', 'DELETE', undefined]);
+  assert.match(nodes['ew-msg'].textContent, /revoked/);
+  assert.doesNotMatch(nodes['ew-fleet-join'].innerHTML, /gwe_secret123/);
+
+  const remote = page({ inApp: false, answers: [{ enabled: true, workers: [], accounts: [], fleet_join: null }] });
+  remote.nodes['ew-fleet-join'] = el();
+  await remote.context.loadExtensionWorkers();
+  assert.equal(remote.nodes['ew-fleet-join'].hidden, true);
+});
+
+test('Upgrade #3 (Circuit Breaker): renders badge, audit item, and resets breaker via POST', async () => {
+  const tripped = {
+    ...WORKER,
+    worker_id: 'w-tripped',
+    preflight: 'Circuit breaker open',
+    circuit_breaker: { open: true, consecutive_failures: 5, open_until: Date.now() / 1000 + 900, last_error: 'flow timeout' },
+  };
+  const { context, nodes, calls } = page({
+    answers: [
+      { enabled: true, workers: [tripped], accounts: [] },
+      { ok: true, worker_id: 'w-tripped', circuit_breaker: { open: false, consecutive_failures: 0, open_until: null, last_error: null } },
+      { enabled: true, workers: [{ ...WORKER, worker_id: 'w-tripped', circuit_breaker: { open: false, consecutive_failures: 0, open_until: null, last_error: null } }], accounts: [] },
+    ],
+  });
+  nodes['ew-fleet-audit'] = el();
+  await context.loadExtensionWorkers();
+  assert.match(nodes['ew-fleet-audit'].innerHTML, /Circuit breaker open/);
+  assert.match(nodes['ew-fleet-audit'].innerHTML, /w-tripped \(5 failures — flow timeout\)/);
+  assert.match(nodes['ew-workers'].innerHTML, /breaker open \(5 failures\)/);
+  assert.match(nodes['ew-workers'].innerHTML, /data-ew-reset-breaker="w-tripped"/);
+
+  await context.ewResetBreaker('w-tripped', el());
+  assert.deepEqual(calls[1], ['/extension-workers/w-tripped/reset-breaker', 'POST', undefined]);
+  assert.match(nodes['ew-msg'].textContent, /Circuit breaker reset for w-tripped/);
+  assert.doesNotMatch(nodes['ew-workers'].innerHTML, /breaker open/);
+});
+
+test('Upgrade #4 (Machine Grouping & Search): filters workers by machine pill and live search', async () => {
+  const w1 = { ...WORKER, worker_id: 'mini1-alpha', machine_id: 'mac-1', machine_name: 'Mac Studio' };
+  const w2 = { ...WORKER, worker_id: 'mini2-beta', machine_id: 'mac-2', machine_name: 'Mac Mini 2' };
+  const { context, nodes } = page({
+    answers: [{
+      enabled: true,
+      workers: [w1, w2],
+      accounts: [{ ...ACCOUNT, account_id: 'vip@example.com', workers: ['mini2-beta'] }],
+      machines: [
+        { machine_id: 'mac-1', machine_name: 'Mac Studio', online: 1, total: 1, busy: 0, sign_in_needed: 0, outdated: 0, breaker_open: 0 },
+        { machine_id: 'mac-2', machine_name: 'Mac Mini 2', online: 1, total: 1, busy: 0, sign_in_needed: 0, outdated: 0, breaker_open: 0 },
+      ],
+    }],
+  });
+  nodes['ew-filter-bar'] = el();
+  await context.loadExtensionWorkers();
+  assert.equal(nodes['ew-filter-bar'].hidden, false);
+  assert.match(nodes['ew-filter-bar'].innerHTML, /All \(2\)/);
+  assert.match(nodes['ew-filter-bar'].innerHTML, /Mac Studio \(1\/1\)/);
+  assert.match(nodes['ew-filter-bar'].innerHTML, /Mac Mini 2 \(1\/1\)/);
+  assert.match(nodes['ew-workers'].innerHTML, /mini1-alpha/);
+  assert.match(nodes['ew-workers'].innerHTML, /mini2-beta/);
+
+  context.ewSelectMachine('mac-1');
+  assert.match(nodes['ew-workers'].innerHTML, /mini1-alpha/);
+  assert.doesNotMatch(nodes['ew-workers'].innerHTML, /mini2-beta/);
+
+  context.ewSelectMachine('');
+  context.ewOnSearch('vip@example.com');
+  assert.doesNotMatch(nodes['ew-workers'].innerHTML, /mini1-alpha/);
+  assert.match(nodes['ew-workers'].innerHTML, /mini2-beta/);
+});
+
+test('Upgrade #5 (Fleet Alerts): renders settings, saves via PUT, and tests via POST', async () => {
+  const { context, nodes, calls } = page({
+    answers: [
+      { enabled: true, workers: [], accounts: [], alerts: { enabled: true, webhook_url: 'https://discord.com/api/webhooks/1/a', cooldown_sec: 900 } },
+      { ok: true, alerts: { enabled: true, webhook_url: 'https://hooks.example.com/x', cooldown_sec: 1200 } },
+      { enabled: true, workers: [], accounts: [], alerts: { enabled: true, webhook_url: 'https://hooks.example.com/x', cooldown_sec: 1200 } },
+      { ok: true, status: 200 },
+    ],
+  });
+  nodes['ew-alerts'] = el();
+  nodes['ew-alerts-enabled'] = { checked: true, disabled: false };
+  nodes['ew-alerts-url'] = el('https://hooks.example.com/x');
+  nodes['ew-alerts-cooldown'] = el('1200');
+
+  await context.loadExtensionWorkers();
+  assert.equal(nodes['ew-alerts'].hidden, false);
+  assert.match(nodes['ew-alerts'].innerHTML, /Fleet Push Alerts/);
+  assert.match(nodes['ew-alerts'].innerHTML, /https:\/\/discord\.com\/api\/webhooks\/1\/a/);
+
+  await context.ewSaveAlerts(el());
+  assert.deepEqual(calls[1], ['/extension-workers/alerts', 'PUT', JSON.stringify({ enabled: true, webhook_url: 'https://hooks.example.com/x', cooldown_sec: 1200 })]);
+  assert.match(nodes['ew-msg'].textContent, /saved and enabled/);
+
+  await context.ewTestAlerts(el());
+  assert.deepEqual(calls[3], ['/extension-workers/alerts/test', 'POST', JSON.stringify({ webhook_url: 'https://hooks.example.com/x' })]);
+  assert.match(nodes['ew-msg'].textContent, /Test alert sent successfully/);
+});

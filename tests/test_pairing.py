@@ -1,6 +1,8 @@
 """Automatic pairing: the endpoint file, its narrow token, and the switch that removes both."""
+import base64
 import json
 import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -281,6 +283,157 @@ class PairingTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"GATEWAY_EXTENSION_WORKERS": "0"}):
             self.assertEqual(self.pair_manager(body={"name": "relay-1", "worker_ids": ["w1"]}).status_code, 404)
+
+    # -- Upgrade #1: fleet-join & remote fleet-enroll ----------------------
+    def test_fleet_join_mint_status_revoke_and_url_preference(self):
+        # Prefer Tailscale (100.64.0.0/10) over LAN IP, LAN IP over loopback, fallback loopback.
+        with patch("gateway.pairing._candidate_ipv4s", return_value=["127.0.0.1", "192.168.1.40", "100.88.12.9"]):
+            self.assertEqual(pairing.remote_url(), "http://100.88.12.9:8787")
+        with patch("gateway.pairing._candidate_ipv4s", return_value=["127.0.0.1", "192.168.1.40"]):
+            self.assertEqual(pairing.remote_url(), "http://192.168.1.40:8787")
+        with patch("gateway.pairing._candidate_ipv4s", return_value=["127.0.0.1"]):
+            self.assertEqual(pairing.remote_url(), "http://127.0.0.1:8787")
+
+        # Non-local callers cannot mint/read/revoke join codes.
+        self.assertIn(self.friend.post("/admin/api/extension-workers/fleet-join", json={}).status_code, (401, 403))
+        self.assertIn(self.friend.get("/admin/api/extension-workers/fleet-join").status_code, (401, 403))
+        self.assertIn(self.friend.delete("/admin/api/extension-workers/fleet-join").status_code, (401, 403))
+
+        with patch("gateway.pairing._candidate_ipv4s", return_value=["100.77.88.99"]):
+            minted = self.local.post("/admin/api/extension-workers/fleet-join", json={"ttl_hours": 12})
+        self.assertEqual(minted.status_code, 200, minted.text)
+        body = minted.json()
+        self.assertIs(body["ok"], True)
+        self.assertTrue(body["token"].startswith("gwe_"))
+        self.assertEqual(body["url"], "http://100.77.88.99:8787")
+        self.assertGreater(body["expires_at"], time.time() + 11 * 3600)
+
+        # Compact base64url join_code decodes to {url, token}.
+        padded = body["join_code"] + "=" * (-len(body["join_code"]) % 4)
+        decoded = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+        self.assertEqual(decoded, {"url": body["url"], "token": body["token"]})
+
+        # Plaintext gwe_ token is never persisted on disk (only sha256 digest).
+        disk_raw = pairing.state_path().read_text(encoding="utf-8")
+        self.assertNotIn(body["token"], disk_raw)
+
+        # gwe_ token is refused on admin routes with WORKER_SCOPE_REFUSED.
+        admin_refusal = self.local.get("/admin/api/status", headers={"Authorization": f"Bearer {body['token']}"})
+        self.assertEqual(admin_refusal.status_code, 403)
+        self.assertEqual(admin_refusal.json()["code"], "WORKER_SCOPE_REFUSED")
+
+        status = self.local.get("/admin/api/extension-workers/fleet-join")
+        self.assertEqual(status.status_code, 200)
+        self.assertIs(status.json()["active"], True)
+        self.assertEqual(status.json()["uses"], 0)
+        self.assertNotIn(body["token"], status.text)
+
+        revoked = self.local.delete("/admin/api/extension-workers/fleet-join")
+        self.assertEqual(revoked.status_code, 200)
+        self.assertIs(revoked.json()["revoked"], True)
+        status_after = self.local.get("/admin/api/extension-workers/fleet-join").json()
+        self.assertIs(status_after["active"], False)
+
+    def test_fleet_enroll_remote_mints_workers_and_replaces_manager_and_checks_expiry_and_guests(self):
+        minted = self.local.post("/admin/api/extension-workers/fleet-join", json={"ttl_hours": 24}).json()
+        gwe = minted["token"]
+
+        # Remote Mac (not loopback) can enroll with Bearer gwe_...
+        enroll_1 = self.friend.post(
+            "/admin/api/extension-workers/fleet-enroll",
+            headers={"Authorization": f"Bearer {gwe}"},
+            json={
+                "machine_id": "mac-mini-2",
+                "machine_name": "Studio Mini 2",
+                "workers": [
+                    {"worker_id": "mini2-a", "kind": "all"},
+                    {"worker_id": "mini2-b", "kind": "all"},
+                ],
+            },
+        )
+        self.assertEqual(enroll_1.status_code, 200, enroll_1.text)
+        b1 = enroll_1.json()
+        self.assertIs(b1["ok"], True)
+        self.assertEqual(b1["machine_id"], "mac-mini-2")
+        self.assertEqual(b1["machine_name"], "Studio Mini 2")
+        self.assertTrue(b1["manager_token"].startswith("ewm_"))
+        self.assertEqual(len(b1["workers"]), 2)
+        self.assertTrue(all(w["token"].startswith("ekw_") for w in b1["workers"]))
+
+        # Worker tokens work and manager token is scoped to enrolled workers.
+        self.assertEqual(
+            self.friend.get("/api/workers/health",
+                            headers={"Authorization": f"Bearer {b1['workers'][0]['token']}"}).status_code,
+            200,
+        )
+        mgr_view = self.friend.get("/api/workers/manager",
+                                   headers={"Authorization": f"Bearer {b1['manager_token']}"})
+        self.assertEqual(mgr_view.status_code, 200)
+        self.assertEqual([w["worker_id"] for w in mgr_view.json()["workers"]], ["mini2-a", "mini2-b"])
+        self.assertEqual(mgr_view.json()["workers"][0]["machine_id"], "mac-mini-2")
+        self.assertEqual(mgr_view.json()["workers"][0]["machine_name"], "Studio Mini 2")
+
+        # Reusable: second enroll increments uses and replaces prior relay-<machine_id> manager token.
+        enroll_2 = self.friend.post(
+            "/admin/api/extension-workers/fleet-enroll",
+            headers={"Authorization": f"Bearer {gwe}"},
+            json={
+                "machine_id": "mac-mini-2",
+                "machine_name": "Studio Mini 2",
+                "workers": [{"worker_id": "mini2-a", "kind": "all"}],
+            },
+        )
+        self.assertEqual(enroll_2.status_code, 200, enroll_2.text)
+        b2 = enroll_2.json()
+        self.assertNotEqual(b2["manager_token"], b1["manager_token"])
+        self.assertEqual(
+            self.friend.get("/api/workers/manager",
+                            headers={"Authorization": f"Bearer {b1['manager_token']}"}).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.friend.get("/api/workers/manager",
+                            headers={"Authorization": f"Bearer {b2['manager_token']}"}).status_code,
+            200,
+        )
+        mgr_rows = [r for r in ew._rows().values()
+                    if r.get("kind") == "manager" and r.get("worker_id") == "relay-mac-mini-2"]
+        self.assertEqual(len(mgr_rows), 1)
+        self.assertEqual(self.local.get("/admin/api/extension-workers/fleet-join").json()["uses"], 2)
+
+        # Guest is refused even with a valid gwe_ token.
+        with patch("gateway.admin.guest_identity", return_value={"role": "guest", "guest_id": "g1", "name": "Guest"}):
+            guest_resp = self.friend.post(
+                "/admin/api/extension-workers/fleet-enroll",
+                headers={"Authorization": f"Bearer {gwe}"},
+                json={"machine_id": "m", "workers": [{"worker_id": "w", "kind": "all"}]},
+            )
+            self.assertEqual(guest_resp.status_code, 403)
+            self.assertEqual(guest_resp.json()["code"], "GUEST_NOT_ALLOWED")
+
+        # Expired join code is rejected.
+        with pairing._lock:
+            st = pairing._state()
+            st["fleetJoin"]["expires_at"] = time.time() - 10
+            pairing._save(st)
+        expired_resp = self.friend.post(
+            "/admin/api/extension-workers/fleet-enroll",
+            headers={"Authorization": f"Bearer {gwe}"},
+            json={"machine_id": "m", "workers": [{"worker_id": "w", "kind": "all"}]},
+        )
+        self.assertEqual(expired_resp.status_code, 401)
+        self.assertEqual(expired_resp.json()["code"], "FLEET_JOIN_REFUSED")
+
+        # Revoked join code is rejected.
+        minted_2 = self.local.post("/admin/api/extension-workers/fleet-join", json={}).json()
+        self.local.delete("/admin/api/extension-workers/fleet-join")
+        revoked_resp = self.friend.post(
+            "/admin/api/extension-workers/fleet-enroll",
+            headers={"Authorization": f"Bearer {minted_2['token']}"},
+            json={"machine_id": "m", "workers": [{"worker_id": "w", "kind": "all"}]},
+        )
+        self.assertEqual(revoked_resp.status_code, 401)
+        self.assertEqual(revoked_resp.json()["code"], "FLEET_JOIN_REFUSED")
 
 
 if __name__ == "__main__":

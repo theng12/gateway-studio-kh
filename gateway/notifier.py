@@ -1015,6 +1015,11 @@ class Notifier:
 
     def tick(self, now: float | None = None) -> None:
         """One pass: incidents, held messages, and the daily summary. Safe to call at any time."""
+        try:
+            from . import extension_workers
+            extension_workers.check_fleet_transitions()
+        except Exception:  # noqa: BLE001
+            pass
         now = self._clock() if now is None else now
         cfg = self.settings()
         if not self.ready(cfg):

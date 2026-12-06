@@ -1476,6 +1476,8 @@
     <div id="ew-fleet-audit" style="margin-bottom:12px" hidden></div>
     <div id="ew-readiness" style="margin-bottom:12px"></div>
     <div id="ew-settings" style="margin-bottom:12px" hidden></div>
+    <div id="ew-fleet-join" style="margin-bottom:12px" hidden></div>
+    <div id="ew-alerts" style="margin-bottom:12px" hidden></div>
     <div class="pane-status" id="ew-status">Reading browser workers…</div>
     <p class="hint" style="margin:0 0 10px;max-width:760px">
       <b>1 Chrome profile = 1 worker</b> (e.g. 5 Google accounts = 5 workers). Pair creates a token in this Mac’s <b>private worker-token file</b> — copy it into Relay Studio KH’s Gateway page along with <b id="ew-base">this Gateway</b> (never manually inside Chrome; the extension fills it in by itself on its first connect). Jobs a worker goes silent on are <b>held, never sent again</b>.
@@ -1509,6 +1511,7 @@
       <button class="sm" type="button" onclick="ewTokenDone()">Done</button>
     </div>
     <div id="ew-msg" class="msg" role="status" aria-live="polite"></div>
+    <div id="ew-filter-bar" style="margin-bottom:10px" hidden></div>
     <div id="ew-workers"><div class="empty">Reading browser workers…</div></div>
     <h3 style="margin:16px 0 8px" id="ew-accounts-head">Observed accounts</h3>
     <div id="ew-accounts"><div class="empty">Reading observed accounts…</div></div>
@@ -5356,6 +5359,15 @@ function ewCard(w, index = 0, account = null, latestVersion = null) {
   const preflight = w.preflight ? `<span class="badge">${esc(w.preflight)}</span>` : '';
   const isPaid = w.billing_tier === 'paid';
   const tierBadge = isPaid ? '<span class="badge warn">Pro · overflow</span>' : '';
+  const machineLabel = w.machine_name || w.machine_id;
+  const machineBadge = machineLabel ? `<span class="badge">${esc(machineLabel)}</span>` : '';
+  const cb = w.circuit_breaker || {};
+  const breakerBadge = cb.open
+    ? `<span class="badge bad" title="${esc(cb.last_error || '')}">breaker open (${esc(cb.consecutive_failures || 0)} failures)</span>`
+    : (cb.consecutive_failures > 0 ? `<span class="badge warn">failures ${esc(cb.consecutive_failures)}/5</span>` : '');
+  const resetBreakerBtn = IN_APP && (cb.open || cb.consecutive_failures > 0)
+    ? `<button class="sm" type="button" data-ew-reset-breaker="${esc(w.worker_id)}" onclick="ewResetBreaker(this.dataset.ewResetBreaker, this)">Reset breaker</button>`
+    : '';
   const isOutdated = w.outdated_extension === true
     || (latestVersion && w.extension_version && ewCompareVersions(w.extension_version, latestVersion) < 0);
   const versionBadge = isOutdated
@@ -5417,13 +5429,13 @@ function ewCard(w, index = 0, account = null, latestVersion = null) {
   return `<div class="card" style="padding:10px 12px" data-worker="${esc(w.worker_id)}">
     <div class="row" style="justify-content:space-between;align-items:center;gap:var(--s8)">
       <div style="min-width:0">
-        <b>${esc(w.worker_id)}</b> ${preflight} ${tierBadge} ${versionBadge} ${seen} ${paired}
+        <b>${esc(w.worker_id)}</b> ${preflight} ${machineBadge} ${tierBadge} ${breakerBadge} ${versionBadge} ${seen} ${paired}
         <div class="hint" style="margin-top:2px">${credits}${w.current_job ? ' · working on a job' : ''}</div>
         ${models ? `<div class="hint" style="margin-top:2px">${esc(models)}</div>` : ''}
         <div class="hint" style="margin-top:2px">${esc(meaning)}</div>
       </div>
       <div class="row" style="gap:6px;flex:0 0 auto;flex-wrap:nowrap;align-items:center">
-        ${removeBtn}${newToken}${clearWorkerHoldBtn}${tierSelect}${enableDispatchBtn}
+        ${removeBtn}${newToken}${resetBreakerBtn}${clearWorkerHoldBtn}${tierSelect}${enableDispatchBtn}
         <button class="sm" type="button" title="Confirms this worker answers now" data-ew-test="${esc(w.worker_id)}" data-ew-test-index="${index}" onclick="ewTest(this)">Test</button>
         <button class="sm" type="button" aria-expanded="false" onclick="toggleEwDetail(${index}, this)">Details</button>
         <span class="overflow">
@@ -5444,7 +5456,8 @@ function ewCard(w, index = 0, account = null, latestVersion = null) {
       ${tokenRow}
       ${ewWorkerState(w)}
       <div>Job: ${job} · waiting jobs: ${esc(w.queue_depth ?? 0)}</div>
-      <div class="hint">extension ${esc(w.extension_version || 'version not stated')}</div>
+      <div class="hint">extension ${esc(w.extension_version || 'version not stated')}${machineLabel ? ` · machine ${esc(machineLabel)}${w.machine_id && w.machine_name && w.machine_id !== w.machine_name ? ` (${esc(w.machine_id)})` : ''}` : ''}</div>
+      ${(cb.open || cb.consecutive_failures > 0) ? `<div class="hint">Circuit breaker: ${cb.open ? 'OPEN' : 'closed'} · consecutive failures: ${esc(cb.consecutive_failures || 0)}${cb.open_until ? ` · until ${ewAt(cb.open_until)}` : ''}${cb.last_error ? ` · last error: ${esc(cb.last_error)}` : ''}</div>` : ''}
       ${held}
     </div>
   </div>`;
@@ -5646,13 +5659,22 @@ function renderEwFleetAudit(data) {
       || connState === 'no_flow_tab' || connState === 'no_project'
       || stateConn === 'disconnected' || stateConn === 'offline';
   });
-  if (!workers.length && !accounts.length) {
+  const openBreakers = workers.filter(w => w && w.circuit_breaker && w.circuit_breaker.open);
+  if (!workers.length && !accounts.length && !openBreakers.length) {
     box.hidden = true;
     box.innerHTML = '';
     return;
   }
-  const totalIssues = signInIssues.length + outdatedWorkers.length + offlineOrNoTab.length;
+  const totalIssues = signInIssues.length + outdatedWorkers.length + offlineOrNoTab.length + openBreakers.length;
   const lines = [];
+  if (openBreakers.length) {
+    const items = openBreakers.map(w => {
+      const cb = w.circuit_breaker || {};
+      const err = cb.last_error ? ` — ${esc(cb.last_error)}` : '';
+      return `${esc(w.worker_id)} (${esc(cb.consecutive_failures || 0)} failures${err})`;
+    }).join(', ');
+    lines.push(`<div class="hint" style="margin-top:4px"><span class="badge bad">Circuit breaker open</span> ${items}</div>`);
+  }
   if (signInIssues.length) {
     const items = signInIssues.map(a => {
       const who = Array.isArray(a.workers) && a.workers.length ? `${a.workers.join(', ')} (${a.account_id})` : `${a.provider} · ${a.account_id}`;
@@ -5724,6 +5746,275 @@ async function ewSetAutoEnableSpending(enabled, el) {
     ewSay(`Could not save worker settings: ${e.message}`, false);
     if (el) el.disabled = false;
   }
+}
+
+let ewViewState = { workers: [], accountByWorker: new Map(), latestVer: null, machines: [], search: '', machine: '' };
+let ewFleetJoinSecret = null;
+
+async function ewResetBreaker(workerId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/extension-workers/${encodeURIComponent(workerId)}/reset-breaker`, { method: 'POST' });
+    ewSay(`Circuit breaker reset for ${workerId}. It can claim jobs again.`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not reset circuit breaker for ${workerId}: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderEwFleetJoin(data) {
+  const box = document.getElementById('ew-fleet-join');
+  if (!box) return;
+  if (!IN_APP || !data || data.enabled === false) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const fj = data.fleet_join || {};
+  const secret = ewFleetJoinSecret;
+  const statusBadge = fj.active
+    ? `<span class="badge ok">Active · ${esc(fj.uses || 0)} use${(fj.uses || 0) === 1 ? '' : 's'} · expires ${ewAt(fj.expires_at)}</span>`
+    : (fj.expired ? '<span class="badge warn">Expired</span>' : '<span class="badge">None</span>');
+  const defaultUrl = (secret && secret.url) || fj.url || fj.suggested_url || (typeof location !== 'undefined' ? location.origin : '');
+  const secretBlock = secret
+    ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">
+        <div class="row" style="gap:6px;align-items:center;margin-bottom:6px">
+          <label class="hint" style="margin:0" for="ew-join-code-value">Join Code</label>
+          <input id="ew-join-code-value" type="password" readonly autocomplete="off" spellcheck="false" value="${esc(secret.join_code)}" style="max-width:340px;min-width:0;flex:1 1 auto">
+          <button class="sm" type="button" onclick="ewToggleMask('ew-join-code-value', this)">Show</button>
+          <button class="sm primary" type="button" onclick="ewCopyField('ew-join-code-value', 'Join Code')">Copy Join Code</button>
+          <button class="sm" type="button" onclick="ewFleetJoinDone()">Done</button>
+        </div>
+        <div class="row" style="gap:6px;align-items:center">
+          <label class="hint" style="margin:0" for="ew-join-token-value">Token</label>
+          <input id="ew-join-token-value" type="password" readonly autocomplete="off" spellcheck="false" value="${esc(secret.token)}" style="max-width:260px;min-width:0;flex:1 1 auto">
+          <button class="sm" type="button" onclick="ewToggleMask('ew-join-token-value', this)">Show</button>
+          <button class="sm" type="button" onclick="ewCopyField('ew-join-token-value', 'Fleet join token')">Copy Token</button>
+        </div>
+      </div>`
+    : '';
+  box.hidden = false;
+  box.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:0">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+      <div class="row" style="gap:8px;align-items:center">
+        <b>Remote Fleet Join Code</b>
+        ${statusBadge}
+      </div>
+      <div class="row" style="gap:6px;align-items:center">
+        <input id="ew-join-url" type="text" value="${esc(defaultUrl)}" placeholder="http://100.x.y.z:8787" aria-label="Gateway URL for remote Macs" style="max-width:220px;min-width:140px">
+        <select id="ew-join-ttl" class="sm" aria-label="Join code expiry">
+          <option value="24" selected>24h</option>
+          <option value="72">72h</option>
+          <option value="168">7d</option>
+        </select>
+        <button class="sm primary" type="button" id="ew-join-gen-btn" onclick="ewGenerateFleetJoin(this)">${fj.active ? 'Rotate join code' : 'Generate join code'}</button>
+        ${fj.active ? '<button class="sm" type="button" id="ew-join-revoke-btn" onclick="ewRevokeFleetJoin(this)">Revoke</button>' : ''}
+      </div>
+    </div>
+    <div class="hint" style="margin-top:4px">Reusable for remote Macs running Relay Studio KH (expires after TTL). Paste the Join Code in Relay’s Join Fleet screen.</div>
+    ${secretBlock}
+  </div>`;
+}
+
+function ewToggleMask(inputId, btn) {
+  const field = document.getElementById(inputId);
+  if (!field) return;
+  const shown = field.type === 'text';
+  field.type = shown ? 'password' : 'text';
+  if (btn) btn.textContent = shown ? 'Show' : 'Hide';
+}
+
+async function ewCopyField(inputId, label) {
+  const field = document.getElementById(inputId);
+  if (!field || !field.value) return;
+  try {
+    await navigator.clipboard.writeText(field.value);
+    ewSay(`${label} copied. Paste it into Relay Studio KH on the remote Mac.`);
+  } catch {
+    field.type = 'text';
+    ewSay(`Could not copy automatically — ${label} is shown; select and copy it.`, false);
+  }
+}
+
+function ewFleetJoinDone() {
+  ewFleetJoinSecret = null;
+  const box = document.getElementById('ew-fleet-join');
+  if (box && ewViewState.lastData) renderEwFleetJoin(ewViewState.lastData);
+}
+
+async function ewGenerateFleetJoin(btn) {
+  if (btn) btn.disabled = true;
+  const urlEl = document.getElementById('ew-join-url');
+  const ttlEl = document.getElementById('ew-join-ttl');
+  const url = urlEl ? urlEl.value.trim() : '';
+  const ttlHours = ttlEl ? Number(ttlEl.value || 24) : 24;
+  try {
+    const r = await api('/extension-workers/fleet-join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl_hours: ttlHours, ...(url ? { url } : {}) }),
+    });
+    ewFleetJoinSecret = r;
+    ewSay(`Fleet join code generated for ${r.url}. Copy it into Relay Studio KH on your remote Mac.`);
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not generate fleet join code: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function ewRevokeFleetJoin(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api('/extension-workers/fleet-join', { method: 'DELETE' });
+    ewFleetJoinSecret = null;
+    ewSay('Fleet join code revoked. Remote Macs can no longer enroll with it.');
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not revoke fleet join code: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderEwAlerts(data) {
+  const box = document.getElementById('ew-alerts');
+  if (!box) return;
+  if (!data || data.enabled === false) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const alerts = data.alerts || { enabled: false, webhook_url: '', cooldown_sec: 1800 };
+  const dis = IN_APP ? '' : ' disabled';
+  box.hidden = false;
+  box.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:0">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <label class="row" style="gap:6px;align-items:center;margin:0;cursor:${IN_APP ? 'pointer' : 'default'}">
+        <input type="checkbox" id="ew-alerts-enabled"${alerts.enabled ? ' checked' : ''}${dis}>
+        <b style="font-size:13px">Fleet Push Alerts</b>
+      </label>
+      <div class="row" style="gap:6px;align-items:center;flex:1 1 380px;justify-content:flex-end">
+        <input id="ew-alerts-url" type="text" value="${esc(alerts.webhook_url || '')}" placeholder="Discord, Telegram (?chat_id=...), or JSON webhook URL" aria-label="Fleet alert webhook URL" style="min-width:200px;flex:1 1 240px"${dis}>
+        <input id="ew-alerts-cooldown" type="number" min="0" max="86400" value="${esc(alerts.cooldown_sec ?? 1800)}" title="Cooldown seconds per alert" aria-label="Alert cooldown seconds" style="width:84px"${dis}>
+        ${IN_APP ? '<button class="sm" type="button" id="ew-alerts-save-btn" onclick="ewSaveAlerts(this)">Save alerts</button><button class="sm" type="button" id="ew-alerts-test-btn" onclick="ewTestAlerts(this)">Test alert</button>' : ''}
+      </div>
+    </div>
+    <div class="hint" style="margin-top:4px">Alerts on Google sign-in needed, open circuit breakers, machine offline, and exhausted free tier (deduplicated per cooldown).</div>
+  </div>`;
+}
+
+async function ewSaveAlerts(btn) {
+  if (btn) btn.disabled = true;
+  const enabledEl = document.getElementById('ew-alerts-enabled');
+  const urlEl = document.getElementById('ew-alerts-url');
+  const cooldownEl = document.getElementById('ew-alerts-cooldown');
+  const enabled = !!(enabledEl && enabledEl.checked);
+  const webhook_url = urlEl ? urlEl.value.trim() : '';
+  const cooldown_sec = cooldownEl ? Number(cooldownEl.value) : 1800;
+  try {
+    await api('/extension-workers/alerts', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, webhook_url, cooldown_sec }),
+    });
+    ewSay(enabled ? 'Fleet push alerts saved and enabled.' : 'Fleet push alerts saved (disabled).');
+    await loadExtensionWorkers();
+  } catch (e) {
+    ewSay(`Could not save fleet alerts: ${e.message}`, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function ewTestAlerts(btn) {
+  if (btn) btn.disabled = true;
+  const urlEl = document.getElementById('ew-alerts-url');
+  const webhook_url = urlEl ? urlEl.value.trim() : '';
+  try {
+    await api('/extension-workers/alerts/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(webhook_url ? { webhook_url } : {}),
+    });
+    ewSay('Test alert sent successfully.');
+  } catch (e) {
+    ewSay(`Test alert failed: ${e.message}`, false);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderEwFilterBar(data, workers) {
+  const bar = document.getElementById('ew-filter-bar');
+  if (!bar) return;
+  if (!data || data.enabled === false || !workers.length) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const machines = Array.isArray(data.machines) ? data.machines : [];
+  const hasUnassigned = machines.length > 0 && workers.some(w => !w.machine_id);
+  const pillStyle = active => active ? ' class="sm primary"' : ' class="sm"';
+  const pills = [
+    `<button type="button"${pillStyle(!ewViewState.machine)} data-ew-machine="" onclick="ewSelectMachine('', this)">All (${workers.length})</button>`,
+    ...machines.map(m => {
+      const issues = Number(m.breaker_open || 0) + Number(m.sign_in_needed || 0);
+      const warnTag = issues ? ` · ${issues}!` : '';
+      const active = ewViewState.machine === m.machine_id;
+      return `<button type="button"${pillStyle(active)} data-ew-machine="${esc(m.machine_id)}" onclick="ewSelectMachine(this.dataset.ewMachine, this)">${esc(m.machine_name || m.machine_id)} (${esc(m.online)}/${esc(m.total)}${warnTag})</button>`;
+    }),
+  ];
+  if (hasUnassigned) {
+    const count = workers.filter(w => !w.machine_id).length;
+    pills.push(`<button type="button"${pillStyle(ewViewState.machine === '__unassigned__')} data-ew-machine="__unassigned__" onclick="ewSelectMachine('__unassigned__', this)">Unassigned (${count})</button>`);
+  }
+  bar.hidden = false;
+  bar.innerHTML = `<div class="row" style="gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+    <div id="ew-machine-pills" class="row" style="gap:6px;align-items:center;flex-wrap:wrap">${pills.join('')}</div>
+    <input id="ew-search" type="search" value="${esc(ewViewState.search)}" placeholder="Search workers, machines, accounts…" aria-label="Search workers" oninput="ewOnSearch(this.value)" style="min-width:200px;max-width:280px">
+  </div>`;
+}
+
+function ewSelectMachine(machineId) {
+  ewViewState.machine = machineId || '';
+  if (ewViewState.lastData) renderEwFilterBar(ewViewState.lastData, ewViewState.workers);
+  ewFilterAndRenderWorkers();
+}
+
+function ewOnSearch(query) {
+  ewViewState.search = String(query || '');
+  ewFilterAndRenderWorkers();
+}
+
+function ewFilterAndRenderWorkers() {
+  const root = document.getElementById('ew-workers');
+  if (!root) return;
+  const workers = ewViewState.workers || [];
+  if (!workers.length) {
+    root.innerHTML = `<div class="empty">No browser worker is paired yet.${IN_APP ? ' Use Pair a worker above.' : ' Pair one in the Gateway Studio KH app on this Mac.'}</div>`;
+    return;
+  }
+  const q = ewViewState.search.trim().toLowerCase();
+  const machine = ewViewState.machine;
+  const filtered = workers.filter(w => {
+    if (machine === '__unassigned__' && w.machine_id) return false;
+    if (machine && machine !== '__unassigned__' && w.machine_id !== machine) return false;
+    if (!q) return true;
+    const acct = ewViewState.accountByWorker.get(w.worker_id);
+    const haystack = [
+      w.worker_id,
+      w.machine_id,
+      w.machine_name,
+      w.preflight,
+      w.extension_version,
+      acct && acct.account_id,
+      acct && acct.provider,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return haystack.includes(q);
+  });
+  root.innerHTML = filtered.length
+    ? filtered.map((w, i) => ewCard(w, i, ewViewState.accountByWorker.get(w.worker_id), ewViewState.latestVer)).join('')
+    : '<div class="empty">No workers match the current search or machine filter.</div>';
 }
 
 async function ewSetDispatch(workerId, enabled, btn) {
@@ -5942,12 +6233,16 @@ async function loadExtensionWorkers() {
     renderEwFleetAudit(data);
     renderEwReadiness(data, providersList);
     renderEwSettings(data);
+    ewViewState.lastData = data;
+    renderEwFleetJoin(data);
+    renderEwAlerts(data);
     if (data.enabled === false) {
       // Off is a state the console explains, not a missing route: no failed request, no console
       // error, and the same sentence the 404 path used to show.
       if (pair) pair.style.display = 'none';
       if (manager) manager.style.display = 'none';
       if (accounts) accounts.innerHTML = '';
+      renderEwFilterBar(data, []);
       const accountsHead = document.getElementById('ew-accounts-head');
       if (accountsHead) accountsHead.hidden = true;
       const offStatus = document.getElementById('ew-status');
@@ -5982,8 +6277,12 @@ async function loadExtensionWorkers() {
       for (const wid of (acct.workers || [])) accountByWorker.set(wid, acct);
     }
     const latestVer = ewLatestVersion(data, workers);
-    root.innerHTML = workers.length ? workers.map((w, i) => ewCard(w, i, accountByWorker.get(w.worker_id), latestVer)).join('')
-      : `<div class="empty">No browser worker is paired yet.${IN_APP ? ' Use Pair a worker above.' : ' Pair one in the Gateway Studio KH app on this Mac.'}</div>`;
+    ewViewState.workers = workers;
+    ewViewState.accountByWorker = accountByWorker;
+    ewViewState.latestVer = latestVer;
+    ewViewState.machines = Array.isArray(data.machines) ? data.machines : [];
+    renderEwFilterBar(data, workers);
+    ewFilterAndRenderWorkers();
     if (accounts) {
       const autoEnable = !(data.settings && data.settings.auto_enable_spending === false);
       accounts.innerHTML = accountRows.length ? accountRows.map((a, i) => ewAccountCard(a, i)).join('')
@@ -5992,6 +6291,9 @@ async function loadExtensionWorkers() {
   } catch (e) {
     renderEwFleetAudit(null);
     renderEwSettings(null);
+    renderEwFleetJoin(null);
+    renderEwAlerts(null);
+    renderEwFilterBar(null, []);
     if (e.status === 404) {
       renderEwReadiness({ enabled: false, workers: [], accounts: [] },
         Array.isArray(state.providers) && state.providers.length ? state.providers : null);

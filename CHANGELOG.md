@@ -10,6 +10,12 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.331 — 2026-12-06
+
+- **Remote Multi-Mac Join Fleet (`gwe_...` / `fleet-enroll`):** Generates reusable 24 h Fleet Join Codes in Gateway's Workers panel so remote Macs enroll worker tokens (`ekw_...`) and a scoped manager token (`ewm_...`) in one step over LAN or Tailscale.
+- **Consecutive-Failure Circuit Breaker:** Automatically cools down workers after 5 consecutive non-quota failures (`15m -> 30m -> 60m` backoff, reset on success or via **Reset breaker**), excluding tripped workers from claiming and flagging them in the Fleet Attention banner.
+- **Machine Grouping, Search & Push Alerts:** Groups/filters Workers by Mac (`machine_id`/`machine_name` + summary pills + search) and dispatches cooldown-deduplicated Discord, Telegram, or generic webhook alerts on sign-in needed, open breakers, offline Macs, or free-tier exhaustion.
+
 ## 0.2.330 — 2026-12-06
 
 - **Loopback Relay manager auto-pair (`POST /admin/api/extension-workers/pair-manager`):** Lets Relay Studio KH mint and refresh its scoped manager token automatically using the local pairing token so newly paired machines connect and report live credits/status with zero manual copy-paste.
