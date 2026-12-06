@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.329</title>
+      <pubDate>Sun, 06 Dec 2026 03:10:54 +0000</pubDate>
+      <sparkle:version>0.2.329</sparkle:version>
+      <sparkle:shortVersionString>0.2.329</sparkle:version>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Auto-settle pre-existing `0`-credit holds:** Automatically clears `0`-credit held rows on startup and claim polls and excludes them from `needs_reconciliation` and in-memory held tracking, so free accounts no longer remain stuck with reconciliation holds.
+- **Honest worker readiness & version visibility:** Workers without a live open Flow tab report honest offline/missing-tab/missing-project states instead of appearing Ready, and `worker_control()` exposes `gatewayVersion`.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.329/87af2b449994-Gateway.Studio.KH-0.2.329-657c0cd2-202612060309.dmg" length="65120387" type="application/octet-stream" sparkle:edSignature="bSh+G8qt9HNCH5Qd7dhVdsupgOIuPbpDDPErc6HLxGjFBPcELnyS7CF4ApgQhtElCpAZqTq30zTDbEF5KrszCQ==" />
+    </item>
+    <item>
       <title>Version 0.2.328</title>
       <pubDate>Sat, 05 Dec 2026 17:21:02 +0000</pubDate>
       <sparkle:version>0.2.328</sparkle:version>
