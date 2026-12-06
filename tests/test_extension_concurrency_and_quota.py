@@ -369,7 +369,9 @@ class PersistentQuotaAndFailoverTests(unittest.TestCase):
             "payloadSha256": ea.payload_sha256(paid_job.payload), "value": 10,
             "unit": "credits", "source": "flow.quote", "observedAt": iso(),
         }
-        self.assertTrue(runtime.store.extension_account_reconcile("flow", "flow.107159"))
+        # 0-credit holds are now settled automatically on the next poll, so nothing is left to
+        # reconcile by hand before the paid claim.
+        runtime.store.extension_account_reconcile("flow", "flow.107159")
         c_paid = self.local.post("/api/workers/claim", headers=headers_new,
                                  json={"workerId": "ly38363638", "kind": "all", "account": obs_new, "quote": q_paid})
         self.assertEqual(c_paid.status_code, 200, c_paid.text)
@@ -397,7 +399,7 @@ class PersistentQuotaAndFailoverTests(unittest.TestCase):
                         if a["account_id"] == "flow.107159")
         self.assertFalse(repaired["needs_reconciliation"])
 
-    def test_extension_account_available_returns_tuple_when_held_reservation_exists(self) -> None:
+    def test_extension_account_available_ignores_zero_credit_held_reservation(self) -> None:
         _, headers_free, obs_free = self._setup_worker("free-flow-1", "all", "flow", "flow.free.1")
         held_job = ew.broker.offer("image", {"kind": "image", "prompt": "held check", "modelKey": "BELUGA", "provider": "flow"})
         q_free = {
@@ -420,8 +422,9 @@ class PersistentQuotaAndFailoverTests(unittest.TestCase):
             "free-flow-1", "flow", "flow.free.1",
             quote_unit="credits", now=time.time(), max_age=60,
         )
-        self.assertTrue(blocked)
-        self.assertIsNone(available)
+        # Returns a tuple (the 0.2.326 TypeError) and a 0-credit hold no longer blocks.
+        self.assertFalse(blocked)
+        self.assertIsInstance(available, (float, type(None)))
 
     def test_zero_credit_held_reservation_does_not_mark_worker_busy(self) -> None:
         """A free Flow image rejected with error 7 must not trap the worker in needs_review."""
@@ -445,6 +448,46 @@ class PersistentQuotaAndFailoverTests(unittest.TestCase):
             200,
         )
         self.assertFalse(runtime.store.extension_account_worker_busy("free-flow-2"))
+
+    def test_pre_existing_zero_credit_holds_are_auto_settled_and_do_not_need_reconciliation(self) -> None:
+        """Holds left by an older Gateway (0 credits, state held) are settled on the next poll."""
+        _, headers_free, obs_free = self._setup_worker("free-flow-3", "all", "flow", "flow.free.3")
+        held_job = ew.broker.offer("image", {"kind": "image", "prompt": "old hold", "modelKey": "BELUGA", "provider": "flow"})
+        q_free = {
+            "provider": "flow", "accountId": "flow.free.3",
+            "payloadSha256": ea.payload_sha256(held_job.payload), "value": 0,
+            "unit": "credits", "source": "flow.image.free", "observedAt": iso(),
+        }
+        self.assertEqual(
+            self.local.post("/api/workers/claim", headers=headers_free,
+                            json={"workerId": "free-flow-3", "kind": "all", "account": obs_free, "quote": q_free}).status_code,
+            200,
+        )
+        # Simulate the pre-0.2.329 state: the 0-credit reservation is stuck `held`.
+        with runtime.store._lock:
+            runtime.store._conn.execute(
+                "UPDATE extension_account_reservations SET state = 'held' WHERE job_id = ?",
+                (held_job.gateway_job_id,),
+            )
+            runtime.store._conn.commit()
+        acct = next(a for a in runtime.store.extension_account_status(now=time.time(), max_age=60)
+                    if a["account_id"] == "flow.free.3")
+        self.assertFalse(acct["needs_reconciliation"])
+        self.assertEqual(runtime.store.extension_account_settle_zero_holds(), 1)
+        acct = next(a for a in runtime.store.extension_account_status(now=time.time(), max_age=60)
+                    if a["account_id"] == "flow.free.3")
+        self.assertEqual(acct["reservation_states"]["held"], 0)
+        blocked, _available = runtime.store.extension_account_available(
+            "free-flow-3", "flow", "flow.free.3", quote_unit="credits", now=time.time(), max_age=60)
+        self.assertFalse(blocked)
+
+    def test_ambiguous_zero_credit_job_does_not_count_as_held_in_memory(self) -> None:
+        job = ew.WorkerJob(job_id="j0", kind="image", payload={}, created_at=time.time())
+        job.state, job.ambiguous = "failed", True
+        job.reservation = {"payloadSha256": "x", "value": 0, "unit": "credits"}
+        self.assertFalse(ew._job_counts_as_held(job))
+        job.reservation = {"payloadSha256": "x", "value": 20, "unit": "credits"}
+        self.assertTrue(ew._job_counts_as_held(job))
 
 
 if __name__ == "__main__":

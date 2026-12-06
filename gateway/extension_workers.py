@@ -941,6 +941,11 @@ class _Broker:
         from . import runtime
         from .store import ExtensionAccountRefused
 
+        # A 0-credit hold (free Flow image rejected with error 7) never blocks a worker.
+        try:
+            runtime.store.extension_account_settle_zero_holds()
+        except Exception:  # pragma: no cover - never let housekeeping fail a poll
+            pass
         with admin_session._lock, self._lock:
             rows = _rows()
             if not _current_worker(worker, rows):
@@ -1062,7 +1067,7 @@ class _Broker:
             current = next(({"jobId": j.job_id, "phase": j.phase or None, "message": j.message or None,
                              "claimed_at": j.claimed_at, "last_heard_at": j.last_heard}
                             for j in mine if j.state == "claimed"), None)
-            return current, sorted(j.job_id for j in mine if j.state == "held")
+            return current, sorted(j.job_id for j in mine if _job_counts_as_held(j))
 
     def depth(self, kind: str) -> int:
         with self._lock:
@@ -1130,13 +1135,23 @@ def _settle_account(worker_id: str | None, token_id: str | None, job_id: str, ou
                                                outcome=outcome, now=time.time())
 
 
+def _gateway_version() -> str | None:
+    try:
+        from . import __version__
+        return str(__version__)
+    except Exception:  # pragma: no cover
+        return None
+
+
 def worker_control(worker: dict) -> dict:
     row = _rows().get(worker["_token_id"], {})
     ctrl = {"credentialGeneration": row.get("credential_generation"),
             "dispatchEnabled": row.get("dispatch_enabled") is True,
             "closeRequested": row.get("close_requested") is True,
             "revision": row.get("control_revision"), "requestedAt": row.get("control_requested_at"),
-            "pacing": row.get("pacing", {"minSeconds": 5, "maxSeconds": 15})}
+            "pacing": row.get("pacing", {"minSeconds": 5, "maxSeconds": 15}),
+            # So the extension panel can show which Gateway build it is paired with.
+            "gatewayVersion": _gateway_version()}
     entry = broker.workers.get(worker.get("worker_id") or "")
     acct = entry.get("account") if isinstance(entry, dict) else None
     if isinstance(acct, dict) and acct.get("provider") and acct.get("account_id"):
@@ -1232,7 +1247,7 @@ def connection_state_for(worker: dict, *, now: float | None = None) -> str:
         control = worker_control(worker)
         mine = [j for j in broker._jobs.values() if j.owner == worker["worker_id"]]
         active = next((j.job_id for j in mine if j.state == "claimed"), None)
-        held = any(j.state == "held" or (j.state == "failed" and j.ambiguous) for j in mine)
+        held = any(_job_counts_as_held(j) for j in mine)
         durable_busy = runtime.store.extension_account_worker_busy(worker["worker_id"])
     return _connection_state(has_live_token=True, state=state, received_at=received, control=control,
                              active=active, held=held, durable_busy=durable_busy, now=now)
@@ -1272,7 +1287,7 @@ def manager_view(worker_ids: list[str]) -> dict:
             active = next(({"jobId": j.job_id, "phase": j.phase or None,
                             "claimed_at": j.claimed_at, "last_heard_at": j.last_heard}
                            for j in mine if j.state == "claimed"), None)
-            held = sorted(j.job_id for j in mine if j.state == "held" or (j.state == "failed" and j.ambiguous))
+            held = sorted(j.job_id for j in mine if _job_counts_as_held(j))
             durable_busy = runtime.store.extension_account_worker_busy(worker_id)
             observed_account = entry.get("account") if current_entry else None
             workers.append({"worker_id": worker_id, "kind": row.get("kind") if row else None,
@@ -1574,6 +1589,25 @@ def upstream_id(worker_id: str, job_id: str) -> str:
     return f"ext:{worker_id}:{job_id}"
 
 
+def _job_counts_as_held(job: "WorkerJob") -> bool:
+    """A held or ambiguous-failed job blocks its worker only if it could have spent credits.
+
+    A job reserved at 0 credits (free Flow image) cannot double-spend, so an error-7 reject on it
+    must not flip the worker to Needs review.
+    """
+    if not (job.state == "held" or (job.state == "failed" and job.ambiguous)):
+        return False
+    reserved = (job.reservation or {}).get("value")
+    if reserved is not None:
+        try:
+            return float(reserved) > 0
+        except (TypeError, ValueError):
+            return True
+    if job.known_quote_value is not None:
+        return float(job.known_quote_value) > 0
+    return True
+
+
 def _worker_preflight(entry: dict) -> str:
     """Single concise readiness phrase for admin/Relay surfaces."""
     if not entry.get("has_live_token"):
@@ -1587,8 +1621,12 @@ def _worker_preflight(entry: dict) -> str:
     state = entry.get("state") or {}
     if state.get("sign_in") == "signed_out":
         return "Sign in to Flow"
+    if entry.get("connectionState") == "offline":
+        return "Offline — no open Flow tab is reporting"
     if entry.get("connectionState") == "no_flow_tab":
-        return "Open a Flow project tab"
+        return "No Flow tab — the extension is opening one"
+    if entry.get("connectionState") == "no_project":
+        return "No Flow project — the extension is opening one"
     control = entry.get("control") or {}
     if control.get("dispatchEnabled") is not True:
         return "Dispatch paused"

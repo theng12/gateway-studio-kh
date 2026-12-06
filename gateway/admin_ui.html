@@ -5305,7 +5305,7 @@ function ewAccountCard(a, index = 0) {
     <div class="ew-account-detail" id="${detailId}" hidden>
       <div>Source: ${esc(a.source)} · observed ${ewAgo(a.observed_at)}</div>
       <div>Connection: ${esc(a.connection)} · sign-in: ${esc(a.sign_in)} · cadence: ${esc(cadenceVal)}</div>
-      <div>Readiness: ${esc(a.readiness)} · activity: ${esc(a.activity)}${a.exhausted_reason ? ` · exhausted: ${esc(a.exhausted_reason)}` : ''}</div>
+      <div>Readiness: ${a.fresh === false ? `no live report (last said ${esc(a.readiness)})` : esc(a.readiness)} · activity: ${esc(a.activity)}${a.exhausted_reason ? ` · exhausted: ${esc(a.exhausted_reason)}` : ''}</div>
     </div>
   </div>`;
 }
@@ -5329,7 +5329,7 @@ function ewWorkerState(w) {
   const fresh = w.fresh === true ? 'fresh' : 'stale';
   const profile = s.paused === true ? 'paused' : (s.enabled === true ? 'enabled' : 'not enabled');
   return `<div>State (${fresh}, observed ${ewAgo(s.observed_at)}, received ${ewAgo(w.receivedAt)}): connection ${esc(s.connection)} · sign-in ${esc(s.sign_in)}</div>
-    <div>Readiness: ${esc(s.readiness)} · activity: ${esc(s.activity)} · profile: ${profile}${s.attention ? ' · needs attention' : ''}</div>
+    <div>Readiness: ${w.fresh === true ? esc(s.readiness) : `no live report (last said ${esc(s.readiness)}) — no open Flow tab is reporting`} · activity: ${esc(s.activity)} · profile: ${profile}${s.attention ? ' · needs attention' : ''}</div>
     <div>Pacing: ${ewPacing(s.pacing)} actual · ${desired} desired · next eligible: ${s.next_eligible_at == null ? 'unknown' : ewAt(s.next_eligible_at)}</div>`;
 }
 

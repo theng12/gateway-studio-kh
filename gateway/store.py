@@ -816,6 +816,8 @@ class JobStore:
             # opener (a test import, a failed spawn) must never turn another process's active
             # reservations into holds.
             self._recover_account_reservations()
+            # 0-credit holds (e.g. free Flow images rejected with error 7) risked nothing.
+            self.extension_account_settle_zero_holds()
         self._relabel_never_sent_pool_failures()
         self._conn.commit()
 
@@ -1214,6 +1216,27 @@ class JobStore:
         if held:
             log.warning("held %d extension account reservation(s) after restart", held)
         return debited + held
+
+    def extension_account_settle_zero_holds(self, now: float | None = None) -> int:
+        """Settle every `0`-credit `held` reservation: it risked no credits, so nothing to reconcile.
+
+        Free Flow images (`BELUGA`) rejected with error 7 used to leave these behind, and older
+        Gateways counted them as unknown-outcome holds, which flagged the account
+        `needs_reconciliation` and kept the worker out of dispatch. Paid holds are untouched.
+        """
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE extension_account_reservations SET state = 'debited', outcome = 'failed', "
+                "settled_at = COALESCE(settled_at, ?), terminal_at = COALESCE(terminal_at, ?), "
+                "updated_at = ? WHERE state = 'held' AND quote_value <= 0",
+                (now, now, now),
+            )
+            changed = cursor.rowcount or 0
+            self._conn.commit()
+        if changed:
+            log.warning("settled %d zero-credit extension hold(s); they risked no credits", changed)
+        return changed
 
     def commit(self) -> None:
         """Commit the implicit transaction the shared connection may be holding.
@@ -2287,6 +2310,7 @@ class JobStore:
                 return True, None
             held = self._conn.execute(
                 "SELECT 1 FROM extension_account_reservations WHERE state = 'held' "
+                "AND quote_value > 0 "
                 "AND (worker_id = ? OR (provider = ? AND account_id = ?)) LIMIT 1",
                 (worker_id, provider, account_id),
             ).fetchone()
@@ -2340,6 +2364,13 @@ class JobStore:
                 "FROM extension_account_reservations "
                 "GROUP BY provider, account_id, state"
             ).fetchall()
+            paid_held = {
+                (row["provider"], row["account_id"])
+                for row in self._conn.execute(
+                    "SELECT DISTINCT provider, account_id FROM extension_account_reservations "
+                    "WHERE state = 'held' AND quote_value > 0"
+                ).fetchall()
+            }
         by_account: dict[tuple[str, str], dict[str, Any]] = {}
         for row in grouped:
             key = (row["provider"], row["account_id"])
@@ -2382,7 +2413,8 @@ class JobStore:
                 state: int(entry["counts"].get(state, 0))
                 for state in ("reserved", "held", "debited", "reconciled")
             }
-            account["needs_reconciliation"] = bool(entry["counts"].get("held", 0))
+            # Only a paid hold can have spent credits; a 0-credit hold never needs reconciling.
+            account["needs_reconciliation"] = key in paid_held
             account["bindings"] = bound.get(key, [])
             account["workers"] = sorted(b["worker_id"] for b in account["bindings"])
             reset_at = account.get("reset_at")

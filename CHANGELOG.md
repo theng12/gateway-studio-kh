@@ -10,6 +10,12 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.329 — 2026-12-06
+
+- **Free browser workers unblocked automatically:** zero-credit holds left by free Flow image (`BELUGA`) `error 7` rejects — including ones from older Gateways — are settled automatically (they risked no credits), no longer mark accounts `needs_reconciliation`, no longer block claims, and an ambiguous 0-credit job no longer flips a worker to Needs review. Paid holds still wait for review.
+- **Honest readiness:** a worker whose browser is not reporting (no open Flow tab) now reads "Offline — no open Flow tab is reporting" / "No Flow tab" / "No Flow project" instead of "Ready", and the admin cards say "no live report" rather than repeating the last "ready".
+- **Paired version for the extension:** the worker control reply carries the Gateway version so Story Studio Extension 1.2.6 can show it.
+
 ## 0.2.328 — 2026-12-06
 
 - **Free workers no longer get stuck in Needs review after a free Flow image fails:** A `0 cr` Flow image (`BELUGA`) rejected with `error 7` left a zero-credit hold that marked the browser worker busy, so it stopped taking work. Zero-credit holds and their unknown-outcome jobs no longer count as busy (they cannot double-spend), while paid holds and running jobs still do.

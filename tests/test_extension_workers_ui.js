@@ -232,7 +232,7 @@ test('observed accounts keep unknown/stale honest and readiness apart from activ
   assert.match(html, /stale/);
   assert.match(html, /Source: flow\.account · observed/);
   assert.match(html, /Connection: connected · sign-in: signed_in/);
-  assert.match(html, /Readiness: ready · activity: idle/);
+  assert.match(html, /Readiness: no live report \(last said ready\) · activity: idle/);
   assert.match(html, /Balance: unknown — not observed · reset: unknown/);
   assert.match(html, /Plan: Plus/);
   assert.match(html, /Enable spending/);
@@ -240,6 +240,7 @@ test('observed accounts keep unknown/stale honest and readiness apart from activ
   const balance = { value: 4, unit: 'credits', source: 'flow.credits', fresh: false };
   const card = context.ewAccountCard({ ...ACCOUNT, fresh: true, balance });
   assert.match(card, /4 credits \(stale\)/);
+  assert.match(card, /Readiness: ready · activity: idle/);
   assert.match(context.ewAccountCard({ ...ACCOUNT, fresh: true, balance: { ...balance, value: 0, fresh: true } }),
     /Balance: 0 credits/);
 });
