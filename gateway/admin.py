@@ -80,7 +80,7 @@ def _key_matches(candidate: str) -> bool:
 
 def _refuse_worker_key(authorization: str | None) -> None:
     # A scoped worker/manager credential must never inherit this Mac's ambient admin trust.
-    if any(part.startswith("ekw_") for part in (authorization or "").split()):
+    if any(part.startswith(("ekw_", "ewm_")) for part in (authorization or "").split()):
         raise AdminError(403, "Worker and manager tokens only authorize their scoped worker routes.",
                          "WORKER_SCOPE_REFUSED")
 

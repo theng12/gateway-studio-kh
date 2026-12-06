@@ -71,6 +71,7 @@ class AccountWorkersTests(unittest.TestCase):
         return value
 
     def test_default_off_cannot_be_overridden_by_local_enabled_or_quote(self):
+        runtime.store.set_extension_auto_enable_spending(False)
         self.report()
         job = ew.broker.offer("video", {"kind": "video", "prompt": "scene"})
         self.assertEqual(self.claim(self.quote(job)).status_code, 204)
@@ -505,6 +506,7 @@ class FreeAndConnectionStateTests(AccountWorkersTests):
 
     def ready_but_spending_off(self, account=None):
         """A fresh account: dispatch on for the worker, but the Gateway spending switch still 0."""
+        runtime.store.set_extension_auto_enable_spending(False)
         account = account or observed_account()
         self.assertEqual(self.report(account).status_code, 200)
         control = self.control()
@@ -621,6 +623,88 @@ class FreeAndConnectionStateTests(AccountWorkersTests):
         self.assertEqual(self.status()["workers"][0]["held_jobs"], [])
         self.assertEqual(self.status()["workers"][0]["connectionState"], "connected")
         self.assertEqual(self.claim(self.quote(next_job)).status_code, 200)
+
+    def test_extension_auto_enable_spending_setting_api_and_persistence(self):
+        initial = self.local.get("/admin/api/extension-workers")
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertEqual(initial.json()["settings"], {"auto_enable_spending": True})
+
+        # Default true means newly observed accounts start with gateway_enabled=True.
+        self.assertEqual(self.report(observed_account("auto-on-acct")).status_code, 200)
+        acct = next(a for a in self.status()["accounts"] if a["account_id"] == "auto-on-acct")
+        self.assertTrue(acct["gateway_enabled"])
+
+        # Remote callers cannot change the setting; local app can toggle it.
+        remote = self.client.put("/admin/api/extension-workers/settings",
+                                 json={"auto_enable_spending": False})
+        self.assertIn(remote.status_code, (401, 403))
+
+        bad = self.local.put("/admin/api/extension-workers/settings",
+                             json={"auto_enable_spending": "yes"})
+        self.assertEqual(bad.status_code, 422)
+
+        off = self.local.put("/admin/api/extension-workers/settings",
+                             json={"auto_enable_spending": False})
+        self.assertEqual(off.status_code, 200, off.text)
+        self.assertEqual(off.json(), {"ok": True, "settings": {"auto_enable_spending": False}})
+        self.assertEqual(self.local.get("/admin/api/extension-workers").json()["settings"],
+                         {"auto_enable_spending": False})
+
+        # Newly observed account now starts with gateway_enabled=False.
+        w2 = ew.mint("account-video-2", "video")
+        self.assertEqual(
+            self.client.post("/api/workers/telemetry", headers=self.auth(w2),
+                             json={"workerId": "account-video-2", "kind": "video",
+                                   "account": observed_account("auto-off-acct")}).status_code,
+            200,
+        )
+        m2 = ew.mint("manager-2", "manager", worker_ids=["account-video-2"])
+        accts2 = self.client.get("/api/workers/manager", headers=self.auth(m2)).json()["accounts"]
+        self.assertFalse(accts2[0]["gateway_enabled"])
+
+    def test_extension_version_telemetry_persists_and_populates_fleet_audit(self):
+        # Worker 1 reports via telemetry.facts.extensionVersion; worker 2 via top-level extensionVersion.
+        w2 = ew.mint("account-video-v2", "video", dispatch_enabled=True)
+        resp1 = self.client.post(
+            "/api/workers/telemetry",
+            headers=self.auth(),
+            json={
+                "workerId": "account-video",
+                "kind": "video",
+                "account": observed_account("acct-v1", signIn="signed_out", attention=True),
+                "telemetry": {"facts": {"extensionVersion": "0.9.10"}},
+            },
+        )
+        self.assertEqual(resp1.status_code, 200, resp1.text)
+        resp2 = self.client.post(
+            "/api/workers/telemetry",
+            headers=self.auth(w2),
+            json={
+                "workerId": "account-video-v2",
+                "kind": "video",
+                "extensionVersion": "0.50.38",
+                "account": observed_account("acct-v2", connection="disconnected"),
+            },
+        )
+        self.assertEqual(resp2.status_code, 200, resp2.text)
+
+        # Simulate Gateway restart (in-memory broker cleared): persisted extension_version stays!
+        ew.broker.reset()
+        status = self.local.get("/admin/api/extension-workers")
+        self.assertEqual(status.status_code, 200, status.text)
+        data = status.json()
+        self.assertEqual(data["latest_extension_version"], "0.50.38")
+        by_id = {w["worker_id"]: w for w in data["workers"]}
+        self.assertEqual(by_id["account-video"]["extension_version"], "0.9.10")
+        self.assertTrue(by_id["account-video"]["outdated_extension"])
+        self.assertEqual(by_id["account-video-v2"]["extension_version"], "0.50.38")
+        self.assertFalse(by_id["account-video-v2"]["outdated_extension"])
+        audit = data["fleet_audit"]
+        self.assertEqual(audit["latest_extension_version"], "0.50.38")
+        self.assertEqual(audit["outdated_workers"], ["account-video"])
+        self.assertEqual([a["account_id"] for a in audit["sign_in_attention"]], ["acct-v1"])
+        self.assertIn("account-video", audit["offline_or_no_tab_workers"])
+        self.assertIn("account-video-v2", audit["offline_or_no_tab_workers"])
 
     def _pair_ready(self, worker_id: str, account_id: str, *, credits: float = 50.0,
                     tier: str | None = None, dispatch: bool = True) -> tuple[str, str]:

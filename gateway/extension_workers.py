@@ -60,6 +60,7 @@ _QUOTA_ERROR_RE = re.compile(
 #: The largest finished file a worker may upload (Flow clips run to 256 MB, handoff §8).
 MAX_RESULT_BYTES = 256 * 1024 * 1024
 TOKEN_PREFIX = "ekw_"
+MANAGER_TOKEN_PREFIX = "ewm_"
 _ON = {"1", "true", "yes", "on"}
 
 
@@ -240,7 +241,7 @@ def _rows() -> dict[str, dict]:
 
 
 def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
-         dispatch_enabled: bool = False) -> str:
+         dispatch_enabled: bool = False, replace_existing: bool = False) -> str:
     """A new token for this worker, **returned once** and stored only as its digest.
 
     Minting again for the same worker revokes its earlier token, so one worker has one key.
@@ -249,11 +250,12 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
     if not worker_id or len(worker_id) > 120 or kind not in KINDS | {"manager"}:
         raise ValueError("a worker needs an id (at most 120 characters) and a known kind")
     if kind == "manager" and (not isinstance(worker_ids, list) or not worker_ids
-            or len(worker_ids) > 128 or any(not isinstance(w, str) or not w or len(w) > 120 for w in worker_ids)):
+            or len(worker_ids) > 128 or any(not isinstance(w, str) or not w.strip() or len(w) > 120 for w in worker_ids)):
         raise ValueError("a manager needs its explicit worker_ids scope (at most 128)")
     if type(dispatch_enabled) is not bool:
         raise ValueError("dispatch_enabled must be an explicit boolean")
-    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    prefix = MANAGER_TOKEN_PREFIX if kind == "manager" else TOKEN_PREFIX
+    token = prefix + secrets.token_urlsafe(32)
     now = time.time()
     with admin_session._lock:
         rows = _rows()
@@ -265,6 +267,10 @@ def mint(worker_id: str, kind: str, *, worker_ids: list[str] | None = None,
                       if row.get("kind") in KINDS and not row.get("revoked_at")}
             if not set(worker_ids).issubset(paired):
                 raise ValueError("manager scope must name already paired workers")
+            if replace_existing:
+                for key in [k for k, r in rows.items()
+                            if r.get("worker_id") == worker_id and r.get("kind") == "manager"]:
+                    del rows[key]
         prev_tier = next(
             (r.get("billing_tier") for r in reversed(list(rows.values()))
              if r.get("worker_id") == worker_id and r.get("billing_tier") in BILLING_TIERS),
@@ -383,11 +389,15 @@ def _purge_stranded(rows: dict[str, dict]) -> int:
 def worker_for(token: str) -> dict | None:
     """The live worker this token belongs to, or `None`. Read per call, so a revoke is immediate."""
     token = str(token or "").strip()
-    if not token.startswith(TOKEN_PREFIX):
+    if not token.startswith((TOKEN_PREFIX, MANAGER_TOKEN_PREFIX)):
         return None
     token_id = admin_session._digest(token)
     row = _rows().get(token_id)
-    return {**row, "_token_id": token_id} if row and not row.get("revoked_at") else None
+    if not row or row.get("revoked_at"):
+        return None
+    if token.startswith(MANAGER_TOKEN_PREFIX) and row.get("kind") != "manager":
+        return None
+    return {**row, "_token_id": token_id}
 
 
 def _current_worker(worker: dict, rows: dict) -> bool:
@@ -461,6 +471,51 @@ def valid_credits(credits: Any) -> dict | None:
     return {"value": value, "source": source, "observedAt": observed}
 
 
+def _clean_extension_version(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 40:
+        return None
+    return cleaned
+
+
+def _extract_extension_version(body: Any, telemetry: Any = None) -> str | None:
+    """Read `extensionVersion` from telemetry facts, telemetry root, or top-level payload."""
+    candidates: list[Any] = []
+    if isinstance(telemetry, dict):
+        facts = telemetry.get("facts")
+        if isinstance(facts, dict):
+            candidates.append(facts.get("extensionVersion"))
+        candidates.append(telemetry.get("extensionVersion"))
+    if isinstance(body, dict):
+        facts = body.get("facts")
+        if isinstance(facts, dict):
+            candidates.append(facts.get("extensionVersion"))
+        candidates.append(body.get("extensionVersion"))
+    for candidate in candidates:
+        cleaned = _clean_extension_version(candidate)
+        if cleaned is not None:
+            return cleaned
+    return None
+
+
+def _version_key(version: Any) -> tuple[int, ...] | None:
+    cleaned = _clean_extension_version(version)
+    if cleaned is None:
+        return None
+    cleaned = cleaned.lstrip("vV")
+    if not cleaned:
+        return None
+    parts: list[int] = []
+    for part in cleaned.split("."):
+        match = re.match(r"^(\d+)", part)
+        if not match:
+            return None
+        parts.append(int(match.group(1)))
+    return tuple(parts) if parts else None
+
+
 class _Broker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -481,9 +536,10 @@ class _Broker:
             self.workers[worker["worker_id"]] = entry
         return entry
 
-    def seen(self, worker: dict, telemetry: Any = None) -> None:
+    def seen(self, worker: dict, telemetry: Any = None, *, extension_version: str | None = None) -> None:
         with admin_session._lock, self._lock:
-            if not _current_worker(worker, _rows()):
+            rows = _rows()
+            if not _current_worker(worker, rows):
                 return
             entry = self._entry(worker)
             entry["seen_at"] = time.time()
@@ -492,9 +548,13 @@ class _Broker:
                 # **Unknown is `None`, never 0**: only a well-formed statement replaces the last one.
                 if credits is not None:
                     entry["credits"] = credits
-                version = telemetry.get("extensionVersion")
-                if isinstance(version, str):
-                    entry["extension_version"] = version[:40]
+            version = extension_version or _extract_extension_version(None, telemetry)
+            if version is not None:
+                entry["extension_version"] = version
+                row = rows.get(worker["_token_id"])
+                if row is not None and not row.get("revoked_at") and row.get("extension_version") != version:
+                    row["extension_version"] = version
+                    admin_session._write(_tokens_path(), {"workers": rows})
 
     def clear_audio_inventory(self, worker_id: str, token_id: str | None = None) -> None:
         self.clear_inventory(worker_id, token_id, audio_only=True)
@@ -838,7 +898,7 @@ class _Broker:
             if normalized is not None and any(observation.get(key) != value for key, value in normalized.items()):
                 raise ValueError("account and telemetry.state must report the same worker state")
             self.observe_account(worker, body["account"])
-        self.seen(worker, telemetry)
+        self.seen(worker, telemetry, extension_version=_extract_extension_version(body, telemetry))
         if normalized is not None:
             with admin_session._lock, self._lock:
                 if not _current_worker(worker, _rows()):
@@ -1635,6 +1695,74 @@ def _worker_preflight(entry: dict) -> str:
     return "Ready"
 
 
+def _fleet_audit(workers: list[dict[str, Any]], accounts: list[dict[str, Any]]) -> tuple[str | None, dict[str, Any]]:
+    candidates = [
+        (key, str(w["extension_version"]))
+        for w in workers
+        if w.get("has_live_token") and (key := _version_key(w.get("extension_version"))) is not None
+    ]
+    if not candidates:
+        candidates = [
+            (key, str(w["extension_version"]))
+            for w in workers
+            if (key := _version_key(w.get("extension_version"))) is not None
+        ]
+    latest_key, latest_version = max(candidates, key=lambda item: item[0]) if candidates else (None, None)
+    for w in workers:
+        w_key = _version_key(w.get("extension_version"))
+        w["outdated_extension"] = bool(
+            latest_key is not None and w_key is not None and w_key < latest_key and w.get("has_live_token")
+        )
+    seen_accounts: set[tuple[Any, Any]] = set()
+    sign_in_attention: list[dict[str, Any]] = []
+    for acct in accounts:
+        key = (acct.get("provider"), acct.get("account_id"))
+        if key in seen_accounts:
+            continue
+        seen_accounts.add(key)
+        if acct.get("sign_in") != "signed_in" or acct.get("attention") is True:
+            sign_in_attention.append({
+                "provider": acct.get("provider"),
+                "account_id": acct.get("account_id"),
+                "sign_in": acct.get("sign_in"),
+                "attention": bool(acct.get("attention")),
+                "workers": list(acct.get("workers") or []),
+            })
+    outdated_workers = [str(w["worker_id"]) for w in workers if w.get("outdated_extension")]
+    offline_or_no_tab_workers = [
+        str(w["worker_id"])
+        for w in workers
+        if w.get("has_live_token") and (
+            not w.get("online")
+            or w.get("connectionState") in ("offline", "not_connected", "no_flow_tab", "no_project")
+            or (w.get("state") or {}).get("connection") in ("disconnected", "offline")
+        )
+    ]
+    return latest_version, {
+        "latest_extension_version": latest_version,
+        "sign_in_attention": sign_in_attention,
+        "outdated_workers": outdated_workers,
+        "offline_or_no_tab_workers": offline_or_no_tab_workers,
+    }
+
+
+def _verify_pairing_request(request: Request, authorization: str | None) -> JSONResponse | None:
+    if not enabled():
+        return _NOT_FOUND
+    from . import pairing
+    from .admin import guest_identity
+
+    if guest_identity(request) is not None:
+        return _refusal(403, "GUEST_NOT_ALLOWED", "A guest account may only use the Create page.")
+    if not request_is_loopback(request):
+        return _refusal(403, "PAIRING_LOOPBACK_ONLY", "Pairing works only on this Mac.")
+    if not pairing.verify(authorization):
+        return _refusal(401, "PAIRING_REFUSED",
+                        "The pairing token is not valid. Read " + str(pairing.endpoint_path())
+                        + " again; the Gateway rewrites it on launch.")
+    return None
+
+
 # --- the owner's controls -----------------------------------------------------
 def _admin_routes() -> None:
     from .admin import require_admin, require_local_app
@@ -1645,6 +1773,8 @@ def _admin_routes() -> None:
             # Switched off is a state, not a missing route: the console shows the same explanation
             # without a failed request in its network log.
             return {"enabled": False, "workers": [], "accounts": []}
+        from . import runtime
+
         cutoff = time.time() - online_seconds()
         rows = _rows()
         _purge_stranded(rows)
@@ -1663,16 +1793,19 @@ def _admin_routes() -> None:
             entry["created_at"], entry["revoked_at"] = row.get("created_at"), row.get("revoked_at")
             entry["kind"] = row.get("kind")
             entry["billing_tier"] = row.get("billing_tier") or "free"
+            entry["extension_version"] = row.get("extension_version")
             if local and row.get("token"):
                 entry["token"] = row.get("token")   # newest token row wins, same as the dates
         for worker_id, seen in list(broker.workers.items()):
             entry = known.setdefault(worker_id, {"worker_id": worker_id, "kind": seen.get("kind"),
                                                  "has_live_token": False})
-            entry.update(last_seen_at=seen.get("seen_at"), credits=seen.get("credits"),
-                         extension_version=seen.get("extension_version"))
+            entry.update(last_seen_at=seen.get("seen_at"), credits=seen.get("credits"))
+            if seen.get("extension_version") is not None:
+                entry["extension_version"] = seen.get("extension_version")
         for entry in known.values():
             entry.setdefault("last_seen_at", None)
             entry.setdefault("credits", None)   # not reported yet: unknown, never 0
+            entry.setdefault("extension_version", None)
             entry.setdefault("billing_tier", "free")
             entry["online"] = (entry["last_seen_at"] or 0) >= cutoff
             entry["queue_depth"] = broker.depth(entry.get("kind") or "")
@@ -1694,10 +1827,27 @@ def _admin_routes() -> None:
             merged = {**entry, **controls.get(entry["worker_id"], {})}
             merged["preflight"] = _worker_preflight(merged)
             merged_workers.append(merged)
+        latest_version, fleet_audit = _fleet_audit(merged_workers, view["accounts"])
         return {"enabled": True, "lease_seconds": lease_seconds(),
                 "online_seconds": online_seconds(), "max_result_bytes": MAX_RESULT_BYTES,
+                "settings": {"auto_enable_spending": runtime.store.extension_auto_enable_spending()},
+                "latest_extension_version": latest_version,
+                "fleet_audit": fleet_audit,
                 "accounts": view["accounts"],
                 "workers": merged_workers}
+
+    @router.put("/admin/api/extension-workers/settings", dependencies=[Depends(require_local_app)])
+    async def extension_workers_settings_update(request: Request):
+        if not enabled():
+            return _NOT_FOUND
+        from . import runtime
+
+        body = await _json(request)
+        auto_enable = body.get("auto_enable_spending")
+        if type(auto_enable) is not bool:
+            return _refusal(422, "SETTINGS_INVALID", "auto_enable_spending must be an explicit boolean")
+        runtime.store.set_extension_auto_enable_spending(auto_enable)
+        return {"ok": True, "settings": {"auto_enable_spending": auto_enable}}
 
     @router.post("/admin/api/extension-workers/manager", dependencies=[Depends(require_local_app)])
     async def extension_manager_mint(request: Request):
@@ -1811,19 +1961,9 @@ def _admin_routes() -> None:
         door is the one place a **pairing token** is valid. Loopback-only, and it can do nothing but
         the mint below — see `pairing.py` for the file and the switch.
         """
-        if not enabled():
-            return _NOT_FOUND
-        from . import pairing
-        from .admin import guest_identity
-
-        if guest_identity(request) is not None:
-            return _refusal(403, "GUEST_NOT_ALLOWED", "A guest account may only use the Create page.")
-        if not request_is_loopback(request):
-            return _refusal(403, "PAIRING_LOOPBACK_ONLY", "Pairing works only on this Mac.")
-        if not pairing.verify(authorization):
-            return _refusal(401, "PAIRING_REFUSED",
-                            "The pairing token is not valid. Read " + str(pairing.endpoint_path())
-                            + " again; the Gateway rewrites it on launch.")
+        refusal = _verify_pairing_request(request, authorization)
+        if refusal is not None:
+            return refusal
         body = await _json(request)
         if "dispatch_enabled" in body and body["dispatch_enabled"] is not None:
             if type(body["dispatch_enabled"]) is not bool:
@@ -1838,6 +1978,21 @@ def _admin_routes() -> None:
             return _refusal(422, "WORKER_INVALID", str(exc))
         return {"ok": True, "worker_id": body.get("worker_id"), "kind": body.get("kind"),
                 "dispatch_enabled": dispatch_enabled, "token": token}
+
+    @router.post("/admin/api/extension-workers/pair-manager")
+    async def extension_workers_pair_manager(request: Request, authorization: str | None = Header(default=None)):
+        """Loopback-only manager auto-pair door: replaces any prior auto-paired manager for `name`."""
+        refusal = _verify_pairing_request(request, authorization)
+        if refusal is not None:
+            return refusal
+        body = await _json(request)
+        name = str(body.get("name") or "").strip()
+        worker_ids = body.get("worker_ids")
+        try:
+            token = mint(name, "manager", worker_ids=worker_ids, replace_existing=True)
+        except ValueError as exc:
+            return _refusal(422, "MANAGER_INVALID", str(exc))
+        return {"ok": True, "name": name, "worker_ids": sorted(set(worker_ids)), "token": token}
 
     @router.put("/admin/api/extension-workers/{worker_id}/dispatch",
                 dependencies=[Depends(require_local_app)])

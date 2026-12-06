@@ -491,3 +491,77 @@ test('Clear hold button renders when needs_reconciliation is true and calls /acc
   assert.deepEqual(JSON.parse(calls[0][2]), { provider: 'flow', account_id: 'acct-1', outcome: 'failed' });
   assert.match(nodes['ew-msg'].textContent, /Cleared/);
 });
+
+test('Upgrade #3: auto-enable spending setting renders and saves via PUT /extension-workers/settings', async () => {
+  const { context, nodes, calls } = page({
+    answers: [
+      { enabled: true, settings: { auto_enable_spending: true }, workers: [], accounts: [] },
+      { ok: true, settings: { auto_enable_spending: false } },
+      { enabled: true, settings: { auto_enable_spending: false }, workers: [], accounts: [] },
+    ],
+  });
+  nodes['ew-settings'] = el();
+  nodes['ew-fleet-audit'] = el();
+  await context.loadExtensionWorkers();
+  assert.equal(nodes['ew-settings'].hidden, false);
+  assert.match(nodes['ew-settings'].innerHTML, /id="ew-auto-enable-spending" checked/);
+
+  const checkbox = { checked: false, disabled: false };
+  await context.ewSetAutoEnableSpending(false, checkbox);
+  assert.deepEqual(calls[1], ['/extension-workers/settings', 'PUT', JSON.stringify({ auto_enable_spending: false })]);
+  assert.match(nodes['ew-msg'].textContent, /Auto-enable spending turned OFF/);
+  assert.doesNotMatch(nodes['ew-settings'].innerHTML, /id="ew-auto-enable-spending" checked/);
+});
+
+test('Upgrade #5: Fleet Attention & Version Audit banner surfaces sign-in, outdated version, and offline/no-tab workers', async () => {
+  const { context, nodes } = page({
+    answers: [{
+      enabled: true,
+      latest_extension_version: '0.50.38',
+      settings: { auto_enable_spending: true },
+      workers: [
+        {
+          ...WORKER,
+          worker_id: 'w-old',
+          online: true,
+          connectionState: 'connected',
+          extension_version: '0.9.10',
+          outdated_extension: true,
+        },
+        {
+          ...WORKER,
+          worker_id: 'w-notab',
+          online: true,
+          connectionState: 'no_flow_tab',
+          extension_version: '0.50.38',
+          outdated_extension: false,
+        },
+        {
+          ...WORKER,
+          worker_id: 'w-offline',
+          online: false,
+          connectionState: 'offline',
+          extension_version: '0.50.38',
+        },
+      ],
+      accounts: [
+        { ...ACCOUNT, account_id: 'acct-bad', sign_in: 'signed_out', attention: true, workers: ['w-old'] },
+      ],
+    }],
+  });
+  nodes['ew-fleet-audit'] = el();
+  nodes['ew-settings'] = el();
+  await context.loadExtensionWorkers();
+  const auditHtml = nodes['ew-fleet-audit'].innerHTML;
+  assert.equal(nodes['ew-fleet-audit'].hidden, false);
+  assert.match(auditHtml, /Fleet Attention &amp; Version Audit/);
+  assert.match(auditHtml, /fleet v0\.50\.38/);
+  assert.match(auditHtml, /Google sign-in/);
+  assert.match(auditHtml, /w-old \(acct-bad\)/);
+  assert.match(auditHtml, /Outdated extension/);
+  assert.match(auditHtml, /w-old \(0\.9\.10\)/);
+  assert.match(auditHtml, /Offline \/ no Flow tab/);
+  assert.match(auditHtml, /w-notab \(no flow tab\)/);
+  assert.match(auditHtml, /w-offline \(offline\)/);
+  assert.match(nodes['ew-workers'].innerHTML, /outdated v0\.9\.10/);
+});

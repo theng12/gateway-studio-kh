@@ -447,6 +447,13 @@ CREATE INDEX IF NOT EXISTS extension_account_reservations_worker
     ON extension_account_reservations(worker_id, state);
 CREATE INDEX IF NOT EXISTS extension_account_reservations_account
     ON extension_account_reservations(provider, account_id, state);
+-- Persisted operator settings for browser-extension workers (e.g. auto-enabling spending on
+-- newly observed accounts).
+CREATE TABLE IF NOT EXISTS extension_worker_settings (
+    key         TEXT PRIMARY KEY,
+    value_json  TEXT NOT NULL,
+    updated_at  REAL NOT NULL
+);
 """
 REVIEW_LOCATOR_FIELDS = ("provider_id", "batch_id", "item_index", "receipt_sha256", "pcm_bytes",
                          "pcm_sha256")
@@ -1541,6 +1548,38 @@ class JobStore:
             raise ExtensionAccountRefused("ACCOUNT_INVALID", "limit must be an integer")
         return max(1, min(limit, 1000))
 
+    def _extension_auto_enable_spending_locked(self) -> bool:
+        row = self._conn.execute(
+            "SELECT value_json FROM extension_worker_settings WHERE key = 'extension_auto_enable_spending'"
+        ).fetchone()
+        if row is None:
+            return True
+        try:
+            value = json.loads(row["value_json"])
+        except (TypeError, ValueError):
+            return True
+        return value if type(value) is bool else True
+
+    def extension_auto_enable_spending(self) -> bool:
+        """Return whether newly observed extension accounts start with gateway spending enabled."""
+        with self._lock:
+            return self._extension_auto_enable_spending_locked()
+
+    def set_extension_auto_enable_spending(self, enabled: bool) -> bool:
+        """Persist the default gateway_enabled flag for newly observed extension accounts."""
+        if type(enabled) is not bool:
+            raise ExtensionAccountRefused("ACCOUNT_INVALID", "auto_enable_spending must be true or false")
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO extension_worker_settings (key, value_json, updated_at) "
+                "VALUES ('extension_auto_enable_spending', ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                (json.dumps(enabled), now),
+            )
+            self._conn.commit()
+        return enabled
+
     def extension_account_observe(self, worker_id: str, token_id: str, account: dict[str, Any],
                                   *, now: float) -> dict[str, Any]:
         """Record one worker's account observation, bound to that worker and token generation."""
@@ -1603,6 +1642,7 @@ class JobStore:
                     reset_at = seen["reset_at"]
                     last_probe_at = now if (seen_bal is not None or seen["plan"] is not None) else None
                     event = None
+                    auto_enable = int(self._extension_auto_enable_spending_locked())
                     if seen_bal is not None and float(seen_bal["value"]) <= 0:
                         quota_state = "exhausted"
                         exhausted_at = now
@@ -1613,17 +1653,17 @@ class JobStore:
                         "INSERT INTO extension_accounts "
                         "(provider, account_id, source, observed_at, received_at, updated_at, "
                         " connection, sign_in, readiness, activity, attention, paused, "
-                        " profile_enabled, next_eligible_at, plan, credit_buckets_json, "
+                        " profile_enabled, gateway_enabled, next_eligible_at, plan, credit_buckets_json, "
                         " extra_json, balance_value, balance_unit, balance_source, "
                         " balance_observed_at, balance_received_at, reset_at, "
                         " quota_state, quota_cadence, exhausted_at, exhausted_reason, "
                         " last_probe_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             seen["provider"], seen["account_id"], seen["source"],
                             seen["observed_at"], now, now, seen["connection"], seen["sign_in"],
                             seen["readiness"], seen["activity"], seen["attention"], seen["paused"],
-                            seen["profile_enabled"], seen["next_eligible_at"], seen["plan"],
+                            seen["profile_enabled"], auto_enable, seen["next_eligible_at"], seen["plan"],
                             seen["credit_buckets_json"], seen["extra_json"],
                             balance.get("value"), balance.get("unit"), balance.get("source"),
                             balance.get("observed_at"), now if balance else None,

@@ -147,6 +147,7 @@ class _Base(unittest.TestCase):
 
 class AccountObservationTests(_Base):
     def test_unknowns_are_null_and_gateway_dispatch_stays_off(self) -> None:
+        self.store.set_extension_auto_enable_spending(False)
         row = self.observe(balance=None, paused=None, enabled=None, next_eligible_at=None)
         self.assertIsNone(row["balance"])
         self.assertIsNone(row["enabled"])
@@ -163,6 +164,7 @@ class AccountObservationTests(_Base):
         self.assertNotIn("token_id", self.store.extension_account_history("flow", "acct-1")[0])
 
     def test_observation_never_enables_and_explicit_off_survives_reopen(self) -> None:
+        self.store.set_extension_auto_enable_spending(False)
         self.observe()
         self.assertFalse(self.store.extension_account_status(
             now=1000.0, max_age=60)[0]["gateway_enabled"])
@@ -178,6 +180,7 @@ class AccountObservationTests(_Base):
             now=1002.0, max_age=60)[0]["gateway_enabled"])
 
     def test_set_enabled_refuses_an_unobserved_identity(self) -> None:
+        self.store.set_extension_auto_enable_spending(False)
         self.assertFalse(self.store.extension_account_set_enabled("flow", "not-observed", True))
         self.assertEqual(self.store.extension_account_status(now=1000.0, max_age=60), [])
 
@@ -212,6 +215,7 @@ class AccountObservationTests(_Base):
         self.assertEqual(len(self.store.extension_account_history("flow", "acct-1")), 1)
 
     def test_extra_observed_fields_are_retained_but_never_override_gateway_state(self) -> None:
+        self.store.set_extension_auto_enable_spending(False)
         row = self.observe(pacing={"mode": "slow"}, control_revision="rev-7",
                            gateway_enabled=True)
         self.assertEqual(row["pacing"], {"mode": "slow"})
@@ -231,6 +235,31 @@ class AccountObservationTests(_Base):
         self.assertEqual(self.code(self.observe, now=1002.0, attention=1), "ACCOUNT_INVALID")
         self.assertEqual(self.code(self.observe, now=1002.0, attention="true"),
                          "ACCOUNT_INVALID")
+
+    def test_auto_enable_spending_defaults_true_and_never_re_enables_explicit_off(self) -> None:
+        self.assertTrue(self.store.extension_auto_enable_spending())
+        row = self.observe(account_id="acct-auto-on")
+        self.assertTrue(row["gateway_enabled"])
+
+        # Explicitly disabling an account stays off across new observations and store reopen.
+        self.assertTrue(self.store.extension_account_set_enabled("flow", "acct-auto-on", False))
+        row_after = self.observe(account_id="acct-auto-on", now=1001.0, gateway_enabled=True)
+        self.assertFalse(row_after["gateway_enabled"])
+
+        # Setting auto_enable_spending=False persists across reopen and applies to new accounts.
+        self.assertFalse(self.store.set_extension_auto_enable_spending(False))
+        old = self.store
+        self.drop_store(old)
+        self.store = self.open_store()
+        self.assertFalse(self.store.extension_auto_enable_spending())
+        self.assertFalse(self.observe(account_id="acct-auto-off", now=1002.0)["gateway_enabled"])
+        self.assertFalse(
+            self.store.extension_account_status(now=1002.0, max_age=60)[0]["gateway_enabled"]
+            if False else next(a for a in self.store.extension_account_status(now=1002.0, max_age=60)
+                              if a["account_id"] == "acct-auto-on")["gateway_enabled"]
+        )
+        with self.assertRaises(ExtensionAccountRefused):
+            self.store.set_extension_auto_enable_spending("yes")  # type: ignore[arg-type]
 
     def test_binding_change_refused_while_unsettled_and_allowed_after_known_outcome(self) -> None:
         self.eligible()
@@ -300,7 +329,9 @@ class AccountReserveTests(_Base):
                 )
 
         disabled = self.job()
+        self.store.set_extension_auto_enable_spending(False)
         self.observe(worker="chrome-gateway-off", account_id="acct-gateway-off", now=1000.0)
+        self.store.set_extension_auto_enable_spending(True)
         self.assertEqual(self.code(self.reserve, disabled, worker="chrome-gateway-off",
                                    account_id="acct-gateway-off",
                                    worker_job_id="wj-gateway-off"),

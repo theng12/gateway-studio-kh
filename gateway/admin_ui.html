@@ -1473,7 +1473,9 @@
         </span>
       </div>
     </div>
+    <div id="ew-fleet-audit" style="margin-bottom:12px" hidden></div>
     <div id="ew-readiness" style="margin-bottom:12px"></div>
+    <div id="ew-settings" style="margin-bottom:12px" hidden></div>
     <div class="pane-status" id="ew-status">Reading browser workers…</div>
     <p class="hint" style="margin:0 0 10px;max-width:760px">
       <b>1 Chrome profile = 1 worker</b> (e.g. 5 Google accounts = 5 workers). Pair creates a token in this Mac’s <b>private worker-token file</b> — copy it into Relay Studio KH’s Gateway page along with <b id="ew-base">this Gateway</b> (never manually inside Chrome; the extension fills it in by itself on its first connect). Jobs a worker goes silent on are <b>held, never sent again</b>.
@@ -5333,7 +5335,7 @@ function ewWorkerState(w) {
     <div>Pacing: ${ewPacing(s.pacing)} actual · ${desired} desired · next eligible: ${s.next_eligible_at == null ? 'unknown' : ewAt(s.next_eligible_at)}</div>`;
 }
 
-function ewCard(w, index = 0, account = null) {
+function ewCard(w, index = 0, account = null, latestVersion = null) {
   const credits = w.credits
     ? `${esc(w.credits.value)} Flow credits <span class="hint">(${esc(w.credits.source)}, ${esc(w.credits.observedAt)})</span>`
     : (account && account.balance
@@ -5354,6 +5356,10 @@ function ewCard(w, index = 0, account = null) {
   const preflight = w.preflight ? `<span class="badge">${esc(w.preflight)}</span>` : '';
   const isPaid = w.billing_tier === 'paid';
   const tierBadge = isPaid ? '<span class="badge warn">Pro · overflow</span>' : '';
+  const isOutdated = w.outdated_extension === true
+    || (latestVersion && w.extension_version && ewCompareVersions(w.extension_version, latestVersion) < 0);
+  const versionBadge = isOutdated
+    ? `<span class="badge warn">outdated v${esc(w.extension_version)}</span>` : '';
   const tierSelect = IN_APP && w.has_live_token
     ? `<select class="sm" aria-label="Credit priority for ${esc(w.worker_id)}" data-ew-tier="${esc(w.worker_id)}" onchange="ewSetTier(this.dataset.ewTier, this.value, this)"><option value="free"${!isPaid ? ' selected' : ''}>Free (use first)</option><option value="paid"${isPaid ? ' selected' : ''}>Pro (overflow)</option></select>`
     : '';
@@ -5411,7 +5417,7 @@ function ewCard(w, index = 0, account = null) {
   return `<div class="card" style="padding:10px 12px" data-worker="${esc(w.worker_id)}">
     <div class="row" style="justify-content:space-between;align-items:center;gap:var(--s8)">
       <div style="min-width:0">
-        <b>${esc(w.worker_id)}</b> ${preflight} ${tierBadge} ${seen} ${paired}
+        <b>${esc(w.worker_id)}</b> ${preflight} ${tierBadge} ${versionBadge} ${seen} ${paired}
         <div class="hint" style="margin-top:2px">${credits}${w.current_job ? ' · working on a job' : ''}</div>
         ${models ? `<div class="hint" style="margin-top:2px">${esc(models)}</div>` : ''}
         <div class="hint" style="margin-top:2px">${esc(meaning)}</div>
@@ -5570,6 +5576,156 @@ async function ewEnableProviders(ids, btn) {
   }
 }
 
+function ewVersionKey(version) {
+  const text = String(version || '').trim().replace(/^v/i, '');
+  if (!text) return null;
+  const parts = [];
+  for (const seg of text.split('.')) {
+    const m = seg.match(/^(\d+)/);
+    if (!m) return null;
+    parts.push(Number(m[1]));
+  }
+  return parts.length ? parts : null;
+}
+
+function ewCompareVersions(a, b) {
+  const ka = ewVersionKey(a);
+  const kb = ewVersionKey(b);
+  if (!ka || !kb) return 0;
+  const len = Math.max(ka.length, kb.length);
+  for (let i = 0; i < len; i++) {
+    const av = ka[i] ?? 0;
+    const bv = kb[i] ?? 0;
+    if (av !== bv) return av - bv;
+  }
+  return 0;
+}
+
+function ewLatestVersion(data, workers) {
+  if (data && data.latest_extension_version) return String(data.latest_extension_version);
+  let best = null;
+  for (const w of (workers || [])) {
+    if (!w || !w.extension_version) continue;
+    if (!ewVersionKey(w.extension_version)) continue;
+    if (best === null || ewCompareVersions(w.extension_version, best) > 0) {
+      best = String(w.extension_version);
+    }
+  }
+  return best;
+}
+
+function renderEwFleetAudit(data) {
+  const box = document.getElementById('ew-fleet-audit');
+  if (!box) return;
+  if (!data || data.enabled === false) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const workers = Array.isArray(data.workers) ? data.workers : [];
+  const seenAcct = new Set();
+  const accounts = (Array.isArray(data.accounts) ? data.accounts : []).filter(a => {
+    if (!a) return false;
+    const key = `${a.provider}\u0000${a.account_id}`;
+    return seenAcct.has(key) ? false : (seenAcct.add(key), true);
+  });
+  const latestVer = ewLatestVersion(data, workers);
+  const signInIssues = accounts.filter(a => a.sign_in !== 'signed_in' || a.attention === true);
+  const outdatedWorkers = workers.filter(w =>
+    w && w.has_live_token && (
+      w.outdated_extension === true
+      || (latestVer && w.extension_version && ewCompareVersions(w.extension_version, latestVer) < 0)
+    )
+  );
+  const offlineOrNoTab = workers.filter(w => {
+    if (!w || !w.has_live_token) return false;
+    const connState = w.connectionState;
+    const stateConn = w.state && w.state.connection;
+    return !w.online
+      || connState === 'offline' || connState === 'not_connected'
+      || connState === 'no_flow_tab' || connState === 'no_project'
+      || stateConn === 'disconnected' || stateConn === 'offline';
+  });
+  if (!workers.length && !accounts.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const totalIssues = signInIssues.length + outdatedWorkers.length + offlineOrNoTab.length;
+  const lines = [];
+  if (signInIssues.length) {
+    const items = signInIssues.map(a => {
+      const who = Array.isArray(a.workers) && a.workers.length ? `${a.workers.join(', ')} (${a.account_id})` : `${a.provider} · ${a.account_id}`;
+      return `${esc(who)} [${esc(a.sign_in !== 'signed_in' ? a.sign_in : 'attention')}]`;
+    }).join(', ');
+    lines.push(`<div class="hint" style="margin-top:4px"><span class="badge bad">Google sign-in</span> ${items}</div>`);
+  }
+  if (outdatedWorkers.length) {
+    const items = outdatedWorkers.map(w => `${esc(w.worker_id)} (${esc(w.extension_version)})`).join(', ');
+    lines.push(`<div class="hint" style="margin-top:4px"><span class="badge warn">Outdated extension</span> ${items} — latest observed ${esc(latestVer)}</div>`);
+  }
+  if (offlineOrNoTab.length) {
+    const items = offlineOrNoTab.map(w => {
+      const reason = w.connectionState === 'no_flow_tab' || w.connectionState === 'no_project'
+        ? w.connectionState.replace(/_/g, ' ')
+        : (w.last_seen_at == null ? 'never connected' : 'offline');
+      return `${esc(w.worker_id)} (${esc(reason)})`;
+    }).join(', ');
+    lines.push(`<div class="hint" style="margin-top:4px"><span class="badge warn">Offline / no Flow tab</span> ${items}</div>`);
+  }
+  const summaryBadge = totalIssues
+    ? `<span class="badge warn">${totalIssues} attention item${totalIssues === 1 ? '' : 's'}</span>`
+    : '<span class="badge ok">All clear</span>';
+  const verBadge = latestVer ? `<span class="badge">fleet v${esc(latestVer)}</span>` : '';
+  box.hidden = false;
+  box.innerHTML = `<div class="card" style="padding:10px 12px;margin-bottom:0">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+      <b>Fleet Attention &amp; Version Audit</b>
+      <span class="row" style="gap:6px;align-items:center">${verBadge}${summaryBadge}</span>
+    </div>
+    ${lines.length ? lines.join('') : '<div class="hint" style="margin-top:4px">All paired workers are signed in, connected, and on the latest observed extension version.</div>'}
+  </div>`;
+}
+
+function renderEwSettings(data) {
+  const box = document.getElementById('ew-settings');
+  if (!box) return;
+  if (!data || data.enabled === false) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const autoEnable = !(data.settings && data.settings.auto_enable_spending === false);
+  const disabledAttr = IN_APP ? '' : ' disabled';
+  box.hidden = false;
+  box.innerHTML = `<div class="card" style="padding:8px 12px;margin-bottom:0">
+    <label class="row" style="gap:8px;align-items:center;margin:0;cursor:${IN_APP ? 'pointer' : 'default'}">
+      <input type="checkbox" id="ew-auto-enable-spending"${autoEnable ? ' checked' : ''}${disabledAttr} onchange="ewSetAutoEnableSpending(this.checked, this)">
+      <span style="font-size:13px"><b>Auto-enable spending for newly observed accounts</b></span>
+      <span class="hint">${autoEnable ? 'New accounts start ON (you can still disable any account individually).' : 'New accounts start OFF until you enable spending.'}</span>
+    </label>
+  </div>`;
+}
+
+async function ewSetAutoEnableSpending(enabled, el) {
+  if (el) el.disabled = true;
+  try {
+    await api('/extension-workers/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_enable_spending: !!enabled }),
+    });
+    ewSay(enabled
+      ? 'Auto-enable spending turned ON — newly observed accounts will start with spending enabled.'
+      : 'Auto-enable spending turned OFF — newly observed accounts will start with spending paused.');
+    await loadExtensionWorkers();
+  } catch (e) {
+    if (el) el.checked = !enabled;
+    ewSay(`Could not save worker settings: ${e.message}`, false);
+    if (el) el.disabled = false;
+  }
+}
+
 async function ewSetDispatch(workerId, enabled, btn) {
   if (btn) btn.disabled = true;
   try {
@@ -5720,8 +5876,11 @@ function renderEwReadiness(data, providersList) {
       const perAccBtns = IN_APP && disabledAcc.length === 1
         ? `<button class="sm primary" type="button" data-ew-provider="${esc(disabledAcc[0].provider)}" data-ew-account="${esc(disabledAcc[0].account_id)}" onclick="ewAccountToggle(this.dataset.ewProvider, this.dataset.ewAccount, false, this)">Enable spending (${esc(disabledAcc[0].provider)} · ${esc(disabledAcc[0].account_id)})</button>`
         : '';
+      const autoEnable = !(data && data.settings && data.settings.auto_enable_spending === false);
       gates.push(ewGateRow('bad', 'Spending off', '4. Observed Flow / audio account enabled',
-        'New observed accounts start OFF until you explicitly enable spending.',
+        autoEnable
+          ? 'Spending is paused on these observed accounts.'
+          : 'New observed accounts start OFF until you explicitly enable spending.',
         enableAllBtn || perAccBtns));
     } else {
       passed += 1;
@@ -5780,7 +5939,9 @@ async function loadExtensionWorkers() {
     const providersList = provData && Array.isArray(provData.providers)
       ? provData.providers
       : (Array.isArray(state.providers) && state.providers.length ? state.providers : null);
+    renderEwFleetAudit(data);
     renderEwReadiness(data, providersList);
+    renderEwSettings(data);
     if (data.enabled === false) {
       // Off is a state the console explains, not a missing route: no failed request, no console
       // error, and the same sentence the 404 path used to show.
@@ -5820,13 +5981,17 @@ async function loadExtensionWorkers() {
     for (const acct of accountRows) {
       for (const wid of (acct.workers || [])) accountByWorker.set(wid, acct);
     }
-    root.innerHTML = workers.length ? workers.map((w, i) => ewCard(w, i, accountByWorker.get(w.worker_id))).join('')
+    const latestVer = ewLatestVersion(data, workers);
+    root.innerHTML = workers.length ? workers.map((w, i) => ewCard(w, i, accountByWorker.get(w.worker_id), latestVer)).join('')
       : `<div class="empty">No browser worker is paired yet.${IN_APP ? ' Use Pair a worker above.' : ' Pair one in the Gateway Studio KH app on this Mac.'}</div>`;
     if (accounts) {
+      const autoEnable = !(data.settings && data.settings.auto_enable_spending === false);
       accounts.innerHTML = accountRows.length ? accountRows.map((a, i) => ewAccountCard(a, i)).join('')
-        : '<div class="empty">No shared account has been observed yet. New accounts start OFF.</div>';
+        : `<div class="empty">No shared account has been observed yet. ${autoEnable ? 'New accounts start with spending enabled.' : 'New accounts start OFF.'}</div>`;
     }
   } catch (e) {
+    renderEwFleetAudit(null);
+    renderEwSettings(null);
     if (e.status === 404) {
       renderEwReadiness({ enabled: false, workers: [], accounts: [] },
         Array.isArray(state.providers) && state.providers.length ? state.providers : null);

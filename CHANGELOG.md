@@ -10,6 +10,12 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.330 — 2026-12-06
+
+- **Loopback Relay manager auto-pair (`POST /admin/api/extension-workers/pair-manager`):** Lets Relay Studio KH mint and refresh its scoped manager token automatically using the local pairing token so newly paired machines connect and report live credits/status with zero manual copy-paste.
+- **Auto-enable spending for newly observed accounts (`extension_auto_enable_spending`):** Defaults to on so freshly observed accounts enter rotation immediately without manual Workers clicks (configurable via the Workers toggle or `PUT /admin/api/extension-workers/settings`, while preserving manually disabled accounts).
+- **Fleet Attention & Version Audit:** Persists `extensionVersion` reported by workers across restarts and surfaces a compact fleet banner highlighting accounts needing sign-in, workers on outdated extensions, and offline/missing-Flow-tab workers.
+
 ## 0.2.329 — 2026-12-06
 
 - **Free browser workers unblocked automatically:** zero-credit holds left by free Flow image (`BELUGA`) `error 7` rejects — including ones from older Gateways — are settled automatically (they risked no credits), no longer mark accounts `needs_reconciliation`, no longer block claims, and an ambiguous 0-credit job no longer flips a worker to Needs review. Paid holds still wait for review.

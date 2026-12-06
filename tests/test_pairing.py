@@ -205,6 +205,83 @@ class PairingTests(unittest.TestCase):
             self.assertIn(needle, page.text)
         self.assertNotIn("make video in Flow", page.text)
 
+    # -- pair-manager ------------------------------------------------------
+    def pair_manager(self, token=None, client=None, body=None):
+        headers = {"Authorization": f"Bearer {token or self.token()}"}
+        return (client or self.local).post(
+            "/admin/api/extension-workers/pair-manager",
+            headers=headers,
+            json=body if body is not None else {"name": "relay-mac1", "worker_ids": ["w1", "w2"]},
+        )
+
+    def test_pair_manager_mints_ewm_token_and_replaces_stale_rows_for_same_name(self):
+        pairing.sync_on_startup()
+        self.assertEqual(self.pair(body={"kind": "all", "worker_id": "w1"}).status_code, 200)
+        self.assertEqual(self.pair(body={"kind": "all", "worker_id": "w2"}).status_code, 200)
+
+        first = self.pair_manager()
+        self.assertEqual(first.status_code, 200, first.text)
+        first_body = first.json()
+        self.assertIs(first_body["ok"], True)
+        self.assertEqual(first_body["name"], "relay-mac1")
+        self.assertEqual(first_body["worker_ids"], ["w1", "w2"])
+        self.assertTrue(first_body["token"].startswith("ewm_"))
+
+        # Works on manager route, refused on worker health & loopback admin routes.
+        self.assertEqual(
+            self.friend.get("/api/workers/manager",
+                            headers={"Authorization": f"Bearer {first_body['token']}"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.friend.get("/api/workers/health",
+                            headers={"Authorization": f"Bearer {first_body['token']}"}).status_code,
+            401,
+        )
+        admin_attempt = self.local.get("/admin/api/status",
+                                       headers={"Authorization": f"Bearer {first_body['token']}"})
+        self.assertEqual(admin_attempt.status_code, 403)
+        self.assertEqual(admin_attempt.json()["code"], "WORKER_SCOPE_REFUSED")
+
+        # Re-pairing with the same name revokes the prior token and does not accumulate rows.
+        second = self.pair_manager(body={"name": "relay-mac1", "worker_ids": ["w1"]})
+        self.assertEqual(second.status_code, 200, second.text)
+        second_body = second.json()
+        self.assertTrue(second_body["token"].startswith("ewm_"))
+        self.assertNotEqual(second_body["token"], first_body["token"])
+        self.assertEqual(second_body["worker_ids"], ["w1"])
+        self.assertEqual(
+            self.friend.get("/api/workers/manager",
+                            headers={"Authorization": f"Bearer {first_body['token']}"}).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.friend.get("/api/workers/manager",
+                            headers={"Authorization": f"Bearer {second_body['token']}"}).status_code,
+            200,
+        )
+        manager_rows = [row for row in ew._rows().values()
+                        if row.get("kind") == "manager" and row.get("worker_id") == "relay-mac1"]
+        self.assertEqual(len(manager_rows), 1)
+
+    def test_pair_manager_enforces_loopback_non_guest_switch_and_validation(self):
+        pairing.sync_on_startup()
+        self.assertEqual(self.pair(body={"kind": "all", "worker_id": "w1"}).status_code, 200)
+
+        self.assertEqual(self.pair_manager(client=self.friend, body={"name": "relay-1", "worker_ids": ["w1"]}).status_code, 403)
+        self.assertEqual(self.pair_manager(token="gwp_invalid", body={"name": "relay-1", "worker_ids": ["w1"]}).status_code, 401)
+        self.assertEqual(self.pair_manager(body={"name": "relay-1", "worker_ids": []}).status_code, 422)
+        self.assertEqual(self.pair_manager(body={"name": "", "worker_ids": ["w1"]}).status_code, 422)
+        self.assertEqual(self.pair_manager(body={"name": "relay-1", "worker_ids": ["unpaired"]}).status_code, 422)
+
+        with patch("gateway.admin.guest_identity", return_value={"role": "guest", "guest_id": "g1", "name": "Guest"}):
+            guest_resp = self.pair_manager(body={"name": "relay-1", "worker_ids": ["w1"]})
+            self.assertEqual(guest_resp.status_code, 403)
+            self.assertEqual(guest_resp.json()["code"], "GUEST_NOT_ALLOWED")
+
+        with patch.dict(os.environ, {"GATEWAY_EXTENSION_WORKERS": "0"}):
+            self.assertEqual(self.pair_manager(body={"name": "relay-1", "worker_ids": ["w1"]}).status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
