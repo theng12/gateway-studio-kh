@@ -11,6 +11,15 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.333</title>
+      <pubDate>Sun, 06 Dec 2026 17:35:18 +0000</pubDate>
+      <sparkle:version>0.2.333</sparkle:version>
+      <sparkle:shortVersionString>0.2.333</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Non-ambiguous Flow `error 7` Failover & Same-Machine Stagger:** Requeues definite Google Flow `error 7` (`ogiZ0b`) rejections onto another healthy worker via `fail_and_requeue_on_rejection()` while incrementing the failing worker's circuit breaker without marking its quota exhausted, and enforces a configurable `4.0 s` (`GATEWAY_MACHINE_FLOW_STAGGER_SECONDS`) stagger between Flow job claims from workers sharing a `machine_id`.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.333/4c6f0f120987-Gateway.Studio.KH-0.2.333-0018cac1-202612061733.dmg" length="66305905" type="application/octet-stream" sparkle:edSignature="4qnTTOQMRNj76xGL+oPekeis7Wbtzy+OH/O1JezeW6J3FviuUe5/fFbVn8uXJ69K2bLA/xgMj73J5JVK2nObAQ==" />
+    </item>
+    <item>
       <title>Version 0.2.332</title>
       <pubDate>Sun, 06 Dec 2026 08:28:57 +0000</pubDate>
       <sparkle:version>0.2.332</sparkle:version>
