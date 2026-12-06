@@ -341,7 +341,8 @@ class FleetUpgradesTests(unittest.TestCase):
                     all_done.set()
             return 200
 
-        with patch("gateway.fleet_alerts._post_json", side_effect=capture_post):
+        with patch.dict(os.environ, {"GATEWAY_MACHINE_FLOW_STAGGER_SECONDS": "0"}), \
+             patch("gateway.fleet_alerts._post_json", side_effect=capture_post):
             tok, acct = self._pair_and_ready("w-alerts", "acct-alerts", machine_id="mac-alerts", machine_name="Alert Mac")
 
             # 1. needs_sign_in transition
@@ -384,6 +385,80 @@ class FleetUpgradesTests(unittest.TestCase):
             self.local.get("/admin/api/extension-workers")
 
             self.assertTrue(all_done.wait(timeout=3.0), f"missing transitions, saw: {events}")
+
+    def test_flow_error7_requeues_to_healthy_worker_without_exhausting_quota(self):
+        tok1, acct1 = self._pair_and_ready("w-err7-a", "acct-err7-a")
+        tok2, acct2 = self._pair_and_ready("w-err7-b", "acct-err7-b")
+
+        job = ew.broker.offer("image", {"kind": "image", "prompt": "requeue err7", "provider": "flow"})
+        claim1 = self._claim_job(tok1, "w-err7-a", acct1, job)
+        self.assertEqual(claim1.status_code, 200, claim1.text)
+
+        fail1 = self.client.post(
+            f"/api/workers/jobs/{job.job_id}/fail",
+            headers={"Authorization": f"Bearer {tok1}"},
+            json={"error": "Flow rejected ogiZ0b (error 7).", "ambiguous": False},
+        )
+        self.assertEqual(fail1.status_code, 200, fail1.text)
+        self.assertTrue(fail1.json().get("requeued"), fail1.text)
+        self.assertEqual(job.state, "pending")
+        self.assertIn("w-err7-a", job.insufficient_workers)
+
+        # Breaker recorded 1 failure for w-err7-a, and account was NOT marked quota-exhausted.
+        status = self.local.get("/admin/api/extension-workers").json()
+        w1_row = next(w for w in status["workers"] if w["worker_id"] == "w-err7-a")
+        self.assertEqual(w1_row["circuit_breaker"]["consecutive_failures"], 1)
+        q1 = runtime.store.extension_account_quota_status("flow", "acct-err7-a")
+        self.assertFalse(q1.get("is_exhausted"))
+
+        # Failing worker cannot reclaim the same job; healthy worker claims and completes it.
+        reclaim1 = self._claim_job(tok1, "w-err7-a", acct1, job)
+        self.assertEqual(reclaim1.status_code, 204)
+        claim2 = self._claim_job(tok2, "w-err7-b", acct2, job)
+        self.assertEqual(claim2.status_code, 200, claim2.text)
+
+    def test_flow_error7_settles_definite_failure_when_no_alternative_worker(self):
+        tok1, acct1 = self._pair_and_ready("w-err7-solo", "acct-err7-solo")
+        job = ew.broker.offer("image", {"kind": "image", "prompt": "solo err7", "provider": "flow"})
+        claim = self._claim_job(tok1, "w-err7-solo", acct1, job)
+        self.assertEqual(claim.status_code, 200, claim.text)
+
+        fail = self.client.post(
+            f"/api/workers/jobs/{job.job_id}/fail",
+            headers={"Authorization": f"Bearer {tok1}"},
+            json={"error": "Flow rejected ogiZ0b (error 7).", "ambiguous": False},
+        )
+        self.assertEqual(fail.status_code, 200, fail.text)
+        self.assertFalse(fail.json().get("requeued"))
+        self.assertEqual(job.state, "failed")
+        self.assertFalse(job.ambiguous)
+        self.assertEqual(ew.broker.take_failure(job), "failed")
+
+    def test_same_machine_flow_claims_are_staggered_while_other_machines_proceed(self):
+        tok_a1, acct_a1 = self._pair_and_ready("w-macA-1", "acct-mA-1", machine_id="mac-A", machine_name="Mac A")
+        tok_a2, acct_a2 = self._pair_and_ready("w-macA-2", "acct-mA-2", machine_id="mac-A", machine_name="Mac A")
+        tok_b1, acct_b1 = self._pair_and_ready("w-macB-1", "acct-mB-1", machine_id="mac-B", machine_name="Mac B")
+
+        j1 = ew.broker.offer("image", {"kind": "image", "prompt": "p1", "provider": "flow"})
+        j2 = ew.broker.offer("image", {"kind": "image", "prompt": "p2", "provider": "flow"})
+        j3 = ew.broker.offer("image", {"kind": "image", "prompt": "p3", "provider": "flow"})
+
+        with patch.dict(os.environ, {"GATEWAY_MACHINE_FLOW_STAGGER_SECONDS": "4.0"}):
+            c1 = self._claim_job(tok_a1, "w-macA-1", acct_a1, j1)
+            self.assertEqual(c1.status_code, 200, c1.text)
+
+            # Second worker on the same machine is held back inside the 4s stagger window.
+            c2 = self._claim_job(tok_a2, "w-macA-2", acct_a2, j2)
+            self.assertEqual(c2.status_code, 204)
+
+            # A worker on a different machine claims immediately without waiting.
+            c_other = self._claim_job(tok_b1, "w-macB-1", acct_b1, j2)
+            self.assertEqual(c_other.status_code, 200, c_other.text)
+
+            # Advancing past the stagger window lets mac-A claim the next Flow job.
+            ew.broker._machine_last_claim_at["mac-A"] -= 5.0
+            c3 = self._claim_job(tok_a2, "w-macA-2", acct_a2, j3)
+            self.assertEqual(c3.status_code, 200, c3.text)
 
 
 if __name__ == "__main__":

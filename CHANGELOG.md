@@ -10,6 +10,10 @@ every feature title, and they are left as they were written.
 
 ---
 
+## 0.2.333 — 2026-12-07
+
+- **Non-ambiguous Flow `error 7` Failover & Same-Machine Stagger:** Requeues definite Google Flow `error 7` (`ogiZ0b`) rejections onto another healthy worker via `fail_and_requeue_on_rejection()` while incrementing the failing worker's circuit breaker without marking its quota exhausted, and enforces a configurable `4.0 s` (`GATEWAY_MACHINE_FLOW_STAGGER_SECONDS`) stagger between Flow job claims from workers sharing a `machine_id`.
+
 ## 0.2.332 — 2026-12-06
 
 - **Direct Hub Pull (`Standalone + Fleet`) & Starvation Guard:** Supports direct worker claiming in `claim_pool.py` (with `GET/PUT /admin/api/fleet/claim-pool`, auto-enable on Hub enrollment, and a Fleet Claim Pool toggle), preferring warm `resident_models` while letting jobs waiting `>= 300 s` (`resident_starvation_seconds`) bypass resident affinity so cold-model jobs never starve.

@@ -57,11 +57,13 @@ QUOTA_EXHAUSTED_PROBE_SECONDS = 12 * 3600
 _QUOTA_ERROR_RE = re.compile(
     r"quota_exceeded|insufficient|out of credits|credit limit|rate.?limit|429", re.IGNORECASE
 )
+_FLOW_ERROR_7_RE = re.compile(r"ogiZ0b|error\s*7|\bcode\s*[:=]\s*7\b", re.IGNORECASE)
 _CANCELLED_ERROR_RE = re.compile(r"\b(cancel+ed|cancel+ing|aborted)\b", re.IGNORECASE)
 #: Consecutive-failure circuit breaker defaults (5 failures -> 15m -> 30m -> 60m cap).
 BREAKER_FAILURE_THRESHOLD = 5
 BREAKER_BASE_SECONDS = 900.0
 BREAKER_MAX_SECONDS = 3600.0
+MACHINE_FLOW_STAGGER_SECONDS = 4.0
 #: The largest finished file a worker may upload (Flow clips run to 256 MB, handoff §8).
 MAX_RESULT_BYTES = 256 * 1024 * 1024
 TOKEN_PREFIX = "ekw_"
@@ -99,6 +101,18 @@ def online_seconds() -> float:
 def claim_wait_seconds() -> float:
     """How long a job may wait to be claimed before it is withdrawn, unsent, and refused."""
     return _seconds("GATEWAY_EXTENSION_WORKER_CLAIM_WAIT_SECONDS", 180)
+
+
+def machine_flow_stagger_seconds() -> float:
+    """Minimum interval between Flow claims from workers sharing a machine/IP."""
+    raw = config_get("GATEWAY_MACHINE_FLOW_STAGGER_SECONDS", "")
+    if not str(raw).strip():
+        return MACHINE_FLOW_STAGGER_SECONDS
+    try:
+        value = float(raw)
+        return max(0.0, value) if math.isfinite(value) else MACHINE_FLOW_STAGGER_SECONDS
+    except ValueError:
+        return MACHINE_FLOW_STAGGER_SECONDS
 
 
 def audio_inventory_max_bytes() -> int:
@@ -774,11 +788,13 @@ class _Broker:
         self._jobs: dict[str, WorkerJob] = {}
         #: worker id -> what it last told us (seen time, kind, telemetry). In memory: telemetry.
         self.workers: dict[str, dict[str, Any]] = {}
+        self._machine_last_claim_at: dict[str, float] = {}
 
     def reset(self) -> None:
         with self._lock:
             self._jobs.clear()
             self.workers.clear()
+            self._machine_last_claim_at.clear()
 
     def _entry(self, worker: dict) -> dict:
         entry = self.workers.get(worker["worker_id"])
@@ -1096,8 +1112,57 @@ class _Broker:
             )
         return "live"
 
-    def fail_and_requeue_on_limit(self, worker: dict, job_id: str, error: str) -> str:
-        """Mark bound account exhausted on quota error and re-offer job if another worker can take it."""
+    def _has_ready_alternative_locked(
+        self,
+        rows: dict[str, dict],
+        *,
+        job_kind: str,
+        job_provider: str | None,
+        excluded: set[str],
+        now: float,
+        age: float,
+    ) -> list[tuple[str, str | None, str | None]]:
+        alternatives: list[tuple[str, str | None, str | None]] = []
+        for wid, cand in self.workers.items():
+            if wid in excluded or not _current_worker(cand, rows):
+                continue
+            if not _worker_allows_kind(cand.get("kind"), job_kind):
+                continue
+            row = rows.get(cand.get("_token_id")) or {}
+            if row.get("dispatch_enabled") is not True:
+                continue
+            if not (0 <= now - float(cand.get("seen_at") or 0) < age):
+                continue
+            if _breaker_is_open(wid, now=now):
+                continue
+            cand_acct = cand.get("account")
+            if job_provider and isinstance(cand_acct, dict) and cand_acct.get("provider") != job_provider:
+                continue
+            cand_state = cand.get("state", cand_acct)
+            if not isinstance(cand_state, dict) or (
+                cand_state.get("connection") != "connected"
+                or cand_state.get("sign_in") != "signed_in"
+                or cand_state.get("readiness") != "ready"
+                or cand_state.get("enabled") is not True
+                or cand_state.get("paused") is True
+                or not (0 <= now - float(cand_state.get("observed_at") or 0) < age)
+            ):
+                continue
+            alternatives.append((
+                wid,
+                str(cand_acct["provider"]) if isinstance(cand_acct, dict) and cand_acct.get("provider") else None,
+                str(cand_acct["account_id"]) if isinstance(cand_acct, dict) and cand_acct.get("account_id") else None,
+            ))
+        return alternatives
+
+    def _requeue_if_alternative_ready(
+        self,
+        worker: dict,
+        job_id: str,
+        error: str,
+        *,
+        quota_limit: bool,
+    ) -> str:
         from . import runtime
 
         now = time.time()
@@ -1107,13 +1172,14 @@ class _Broker:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None or job.owner != worker_id or job.owner_token_id != token_id or job.state != "claimed":
-                return self.answer(worker, job_id, state="failed", error=error, ambiguous=False)
+                return self.answer(worker, job_id, state="failed", error=error, ambiguous=False, quota_limit=quota_limit)
             job_kind = job.kind
             job_provider = job.payload.get("provider", "flow" if job_kind in ("video", "image") else None)
+            known_quote_value = job.known_quote_value
             excluded = set(job.insufficient_workers) | {worker_id}
             entry = self.workers.get(worker_id) or {}
             acct = entry.get("account") if _current_worker(entry, _rows()) else None
-        if isinstance(acct, dict) and acct.get("provider") and acct.get("account_id"):
+        if quota_limit and isinstance(acct, dict) and acct.get("provider") and acct.get("account_id"):
             runtime.store.extension_account_mark_exhausted(
                 acct["provider"],
                 acct["account_id"],
@@ -1121,50 +1187,40 @@ class _Broker:
                 now=now,
             )
             _check_free_tier_exhausted(str(acct["provider"]))
-        alternatives: list[tuple[str, str | None, str | None]] = []
         with admin_session._lock, self._lock:
             rows = _rows()
-            for wid, cand in self.workers.items():
-                if wid in excluded or not _current_worker(cand, rows):
-                    continue
-                if not _worker_allows_kind(cand.get("kind"), job_kind):
-                    continue
-                row = rows.get(cand.get("_token_id")) or {}
-                if row.get("dispatch_enabled") is not True:
-                    continue
-                if not (0 <= now - float(cand.get("seen_at") or 0) < age):
-                    continue
-                if _breaker_is_open(wid, now=now):
-                    continue
-                cand_acct = cand.get("account")
-                if job_provider and isinstance(cand_acct, dict) and cand_acct.get("provider") != job_provider:
-                    continue
-                cand_state = cand.get("state", cand_acct)
-                if not isinstance(cand_state, dict) or (
-                    cand_state.get("connection") != "connected"
-                    or cand_state.get("sign_in") != "signed_in"
-                    or cand_state.get("readiness") != "ready"
-                    or cand_state.get("enabled") is not True
-                    or cand_state.get("paused") is True
-                    or not (0 <= now - float(cand_state.get("observed_at") or 0) < age)
-                ):
-                    continue
-                alternatives.append((
-                    wid,
-                    str(cand_acct["provider"]) if isinstance(cand_acct, dict) and cand_acct.get("provider") else None,
-                    str(cand_acct["account_id"]) if isinstance(cand_acct, dict) and cand_acct.get("account_id") else None,
-                ))
+            alternatives = self._has_ready_alternative_locked(
+                rows,
+                job_kind=job_kind,
+                job_provider=job_provider,
+                excluded=excluded,
+                now=now,
+                age=age,
+            )
+        is_free_flow_image = (
+            job_kind == "image"
+            and job_provider == "flow"
+            and known_quote_value in (None, 0, 0.0)
+        )
         has_other = False
         for _wid, prov, acct_id in alternatives:
             if prov and acct_id:
                 q = runtime.store.extension_account_quota_status(prov, acct_id, now=now)
-                if q.get("is_exhausted"):
+                if q.get("is_exhausted") and not is_free_flow_image:
                     continue
             has_other = True
             break
         if has_other:
             released = runtime.store.extension_account_release_unspent(worker_id, token_id, job_id)
             if released:
+                if not quota_limit:
+                    _record_worker_job_outcome(
+                        worker_id,
+                        succeeded=False,
+                        error=error,
+                        quota_limit=False,
+                        cancelled=False,
+                    )
                 with self._lock:
                     job = self._jobs.get(job_id)
                     if job is not None and job.state == "claimed" and job.owner == worker_id and job.owner_token_id == token_id:
@@ -1178,7 +1234,15 @@ class _Broker:
                         job.message = ""
                         job.changed.set()
                         return "requeued"
-        return self.answer(worker, job_id, state="failed", error=error, ambiguous=False, quota_limit=True)
+        return self.answer(worker, job_id, state="failed", error=error, ambiguous=False, quota_limit=quota_limit)
+
+    def fail_and_requeue_on_limit(self, worker: dict, job_id: str, error: str) -> str:
+        """Mark bound account exhausted on quota error and re-offer job if another worker can take it."""
+        return self._requeue_if_alternative_ready(worker, job_id, error, quota_limit=True)
+
+    def fail_and_requeue_on_rejection(self, worker: dict, job_id: str, error: str) -> str:
+        """Record breaker failure on synchronous Flow rejection and re-offer if another worker is ready."""
+        return self._requeue_if_alternative_ready(worker, job_id, error, quota_limit=False)
 
     def forget(self, job: WorkerJob) -> None:
         with self._lock:
@@ -1355,6 +1419,8 @@ class _Broker:
             if _breaker_is_open(worker["worker_id"], now=now):
                 return None
             worker_tier = rows[worker["_token_id"]].get("billing_tier") or "free"
+            machine_id = entry.get("machine_id") or rows[worker["_token_id"]].get("machine_id")
+            stagger = machine_flow_stagger_seconds()
             account = entry.get("account")
             if not account:
                 return None
@@ -1385,6 +1451,10 @@ class _Broker:
                 provider = job.payload.get("provider", "flow" if job.kind in ("video", "image") else None)
                 if account["provider"] != provider or not job.gateway_job_id:
                     continue
+                if provider == "flow" and machine_id and stagger > 0:
+                    last_at = self._machine_last_claim_at.get(machine_id)
+                    if last_at is not None and 0 <= now - last_at < stagger:
+                        continue
                 quota = runtime.store.extension_account_quota_status(
                     account["provider"], account["account_id"], now=now,
                 )
@@ -1438,6 +1508,8 @@ class _Broker:
                 job.state, job.owner = "claimed", worker["worker_id"]
                 job.owner_token_id = worker["_token_id"]
                 job.last_heard = job.claimed_at = now
+                if provider == "flow" and machine_id:
+                    self._machine_last_claim_at[machine_id] = now
                 job.changed.set()
                 return job
         return None
@@ -1898,9 +1970,14 @@ async def workers_fail(job_id: str, request: Request,
     ambiguous = body.get("ambiguous") is not False
     error = str(body.get("error") or "the worker reported a failure")[:500]
     quota_limit = body.get("limit") is True or bool(_QUOTA_ERROR_RE.search(error))
+    flow_rejection = bool(_FLOW_ERROR_7_RE.search(error))
     cancelled = _is_cancelled_failure(body, error, worker["worker_id"], job_id)
     if not ambiguous and quota_limit:
         outcome = broker.fail_and_requeue_on_limit(worker, job_id, error)
+        if outcome == "requeued":
+            return {"ok": True, "requeued": True}
+    elif not ambiguous and flow_rejection:
+        outcome = broker.fail_and_requeue_on_rejection(worker, job_id, error)
         if outcome == "requeued":
             return {"ok": True, "requeued": True}
     else:
