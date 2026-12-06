@@ -11,6 +11,16 @@
     <description>The newest Gateway Studio KH for Macs that already have it.</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.332</title>
+      <pubDate>Sun, 06 Dec 2026 08:28:57 +0000</pubDate>
+      <sparkle:version>0.2.332</sparkle:version>
+      <sparkle:shortVersionString>0.2.332</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[- **Direct Hub Pull (`Standalone + Fleet`) & Starvation Guard:** Supports direct worker claiming in `claim_pool.py` (with `GET/PUT /admin/api/fleet/claim-pool`, auto-enable on Hub enrollment, and a Fleet Claim Pool toggle), preferring warm `resident_models` while letting jobs waiting `>= 300 s` bypass resident affinity so cold-model jobs never starve.
+- **One-Paste Hub Join, Auto-Rebind, Hub Alerts, Auto Catalog Sync & Unified Mac Health:** Accepts Hub Connect Bundles, mints reusable 24 h `gwc_...` Controller Join Codes, accepts controller `/rebind` heartbeats, fires webhook alerts on Hub offline/recovered/studio-stuck transitions, auto-syncs `catalog_revision` changes, and adds the **Unified Mac Health** panel.]]></description>
+      <enclosure url="https://github.com/theng12/gateway-studio-kh/releases/download/0.2.332/65c07afdb952-Gateway.Studio.KH-0.2.332-08d88f4f-202612060828.dmg" length="64028209" type="application/octet-stream" sparkle:edSignature="Tqts9cu+ohLLSMPwcCRvCasGI2owSQSy7HGRlBP7JSkbhveK3+UlbQMTMEUO9Vez+pXXe5E2Dc06wMSoa9jDBA==" />
+    </item>
+    <item>
       <title>Version 0.2.331</title>
       <pubDate>Sun, 06 Dec 2026 06:26:35 +0000</pubDate>
       <sparkle:version>0.2.331</sparkle:version>
